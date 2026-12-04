@@ -35,6 +35,12 @@ notify = true
 punctuate = true
 # Injection clavier (ydotool) là où AT-SPI ne voit aucun champ : terminal, Chromium.
 keyboard_injection = true
+# Moteur de reconnaissance : vosk, whisper.cpp, openai-whisper, ou mistral.
+# « mistral » est le seul qui envoie l'audio en ligne (clé d'accès requise).
+engine = "vosk"
+# Relecture du texte dicté par un LLM : none, mistral ou claude.
+# Le texte seul transite, jamais l'audio. Clé d'accès requise.
+cleanup = "none"
 # Écriture par le portail XDG RemoteDesktop (utile en Flatpak, et sur Wayland
 # sans accès à /dev/uinput). GNOME demande l'autorisation une seule fois.
 portal_injection = false

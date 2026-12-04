@@ -18,6 +18,7 @@ Toutes les commandes s'utilisent depuis un terminal. `plume` seul affiche l'aide
 | `plume settings` | affiche tous les réglages |
 | `plume undo` | retire le texte de la dernière dictée (demande confirmation) |
 | `plume dictionary` | dictionnaire personnel : lister, ajouter, retirer |
+| `plume key` | clés d'accès Mistral / Claude : état, enregistrement, essai |
 | `plume inject "…"` | écrit un texte au clavier, pour tester une application |
 
 ## Options des commandes principales
@@ -50,6 +51,11 @@ plume undo --yes                # retirer sans demander (script)
 plume dictionary                        # lister les règles
 plume dictionary --add "drif=Drift"     # corriger un mot mal entendu
 plume dictionary --remove drif          # retirer une règle
+
+plume key                       # état des clés et du moteur choisi
+plume key --set mistral         # enregistrer (saisie invisible)
+plume key --test mistral        # essai réel de la clé
+plume key --forget mistral      # oublier
 ```
 
 ## Réglages
@@ -73,6 +79,18 @@ Ils s'écrivent dans `~/.config/plume/config.toml` et se modifient aussi depuis
 | `dictation.bubble` | `true` | bulle d'état pendant l'écoute |
 | `dictation.bubble_anchor` | `bas` | position de la bulle (`bas` ou `haut`) |
 | `dictation.then_ask` | `false` | poser une question à l'assistant IA après la dictée |
+
+### Moteur et services en ligne
+
+| Clé | Défaut | Rôle |
+|---|---|---|
+| `dictation.engine` | `vosk` | `vosk`, `whisper.cpp`, `openai-whisper` (hors ligne) ou `mistral` (en ligne) |
+| `dictation.cleanup` | `none` | `none`, `mistral` ou `claude` : relecture du texte (jamais de l'audio) |
+
+Seul `mistral` en moteur envoie l'audio ailleurs. La clé d'accès n'est pas un
+réglage : elle vient de `MISTRAL_API_KEY` / `ANTHROPIC_API_KEY`, du trousseau
+GNOME, ou de `~/.config/plume/cloud.toml` (0600). La version Flatpak n'a pas
+d'accès réseau : ces deux services y sont indisponibles.
 
 ### Voix
 
@@ -127,6 +145,7 @@ aussi dans la page **Dictée** de la fenêtre de réglages.
 | `~/.local/state/plume/last_dictation.json` | dernière dictée, pour l'annulation (0600) |
 | `~/.local/state/plume/dictation.lock` | verrou : une seule dictée à la fois |
 | `~/.config/plume/dictionnaire.toml` | dictionnaire personnel |
+| `~/.config/plume/cloud.toml` | clés Mistral / Claude, en 0600 (si pas de trousseau) |
 
 ## Dépannage express
 
@@ -139,3 +158,5 @@ aussi dans la page **Dictée** de la fenêtre de réglages.
 | le micro n'est pas trouvé | `plume state`, vérifier PipeWire/PulseAudio |
 | une dictée ne démarre pas | une autre est peut-être en cours (verrou) : attendez sa fin |
 | un mot revient toujours mal orthographié | `plume dictionary --add "entendu=écrit"` |
+| « aucune clé mistral » alors que le moteur est réglé | `plume key --set mistral`, puis `plume key --test mistral` |
+| la relecture ne change rien | elle est facultative : `plume key --test claude` dit pourquoi |

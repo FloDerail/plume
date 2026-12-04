@@ -75,6 +75,33 @@ insertion at the caret), the **GNOME portal** (no privileged access — the Wayl
 and Flatpak route), then a **real virtual keyboard** for terminals and
 applications that expose nothing. You have nothing to choose.
 
+## Mistral and Claude, if you want them
+
+Plume works offline. Two online services exist, **off by default**, each enabled
+only when you ask:
+
+| Service | What leaves the machine | What it brings |
+|---|---|---|
+| **Mistral Voxtral** engine | the dictation **audio**, sent to `api.mistral.ai` | much better accuracy than the small local model (~$0.003/minute) |
+| **Cleanup** of the text (Mistral or Claude) | the **text only**, never the audio | punctuation, capitals, “euh” and repetitions removed |
+
+```bash
+plume key --set mistral
+plume key --test mistral
+plume settings --set dictation.engine=mistral
+plume settings --set dictation.cleanup=claude
+plume key --forget mistral
+```
+
+The key is read from `MISTRAL_API_KEY` / `ANTHROPIC_API_KEY`, then from the GNOME
+keyring, and as a last resort from `~/.config/plume/cloud.toml` in 0600 — never in
+Plume's configuration, never printed. No network, refused key or empty answer: the
+local engine takes over, nothing is lost.
+
+Two limits: **Claude cannot transcribe audio** (the Anthropic API takes no sound),
+so it only rewrites text; and the **Flatpak has no network access at all**, so
+neither service works there.
+
 ## Your data stays with you
 
 - Transcription happens locally (Vosk), **offline**.

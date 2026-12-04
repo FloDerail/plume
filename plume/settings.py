@@ -234,6 +234,30 @@ SETTINGS: tuple[Setting, ...] = (
         help="« bas » place la bulle au centre, en bas de l'écran principal.",
     ),
     Setting(
+        key="dictation.engine",
+        label="Moteur de reconnaissance",
+        kind=CHOICE,
+        default="vosk",
+        group="voice",
+        choices=("vosk", "whisper.cpp", "openai-whisper", "mistral"),
+        help=(
+            "« mistral » est le seul choix qui envoie l'audio en ligne (clé requise) ; "
+            "les autres fonctionnent hors ligne."
+        ),
+    ),
+    Setting(
+        key="dictation.cleanup",
+        label="Relecture du texte (ponctuation, hésitations)",
+        kind=CHOICE,
+        default="none",
+        group="voice",
+        choices=("none", "mistral", "claude"),
+        help=(
+            "Après la dictée, envoie le texte seul — jamais l'audio — pour corriger la "
+            "ponctuation et retirer les « euh ». Nécessite une clé d'accès."
+        ),
+    ),
+    Setting(
         key="dictation.type_into_field",
         label="Écrire dans le champ actif (AT-SPI)",
         kind=BOOL,

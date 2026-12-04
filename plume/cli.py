@@ -70,7 +70,8 @@ def cmd_dictate(args: argparse.Namespace) -> int:
         print(guard.detail)
         return 1
     try:
-        result = dictation.dictate(seconds=args.seconds, config=config, engine_name=args.engine or "")
+        engine_name = args.engine or str(config.get("dictation.engine", "") or "")
+        result = dictation.dictate(seconds=args.seconds, config=config, engine_name=engine_name)
     finally:
         guard.release()
     if not result.ok:
@@ -80,16 +81,28 @@ def cmd_dictate(args: argparse.Namespace) -> int:
     print(f"\nTranscription ({result.engine}, {result.seconds:.1f} s) :")
     print(f"  {result.text}")
 
+    text = result.text
+    mode = "none" if args.no_cleanup else str(config.get("dictation.cleanup", "none") or "none")
+    if mode not in {"none", ""}:
+        from . import cloud
+
+        cleaned_ok, cleaned = cloud.cleanup(text, config, mode)
+        if cleaned_ok:
+            print(f"Relecture ({mode}) : {len(text)} → {len(cleaned)} caractères")
+            text = cleaned
+        else:
+            print(f"Relecture ignorée : {cleaned}")
+
     write = bool(config.get("dictation.type_into_field", True)) and not args.no_type
     speak = False if args.no_speak else None
-    delivered = delivery.deliver(result.text, config, write=write, speak=speak)
+    delivered = delivery.deliver(text, config, write=write, speak=speak)
     if write:
         print(f"Écriture dans le champ actif : {delivered.write_detail}")
     if delivered.speak_detail:
         print(f"Lecture vocale : {delivered.speak_detail}")
 
     if not args.no_notify and bool(config.get("dictation.notify", True)):
-        body = "Texte inséré dans le champ actif." if delivered.written else result.text[:180]
+        body = "Texte inséré dans le champ actif." if delivered.written else text[:180]
         run(
             ["notify-send", "--app-name", "Plume", "--urgency", "low",
              "--icon", "audio-input-microphone-symbolic", "Plume", body],
@@ -282,6 +295,50 @@ def cmd_gui(_args: argparse.Namespace) -> int:
 
 
 # --- état ------------------------------------------------------------------
+def cmd_key(args: argparse.Namespace) -> int:
+    """Clés d'accès des services en ligne (Mistral, Claude)."""
+    from . import cloud
+
+    if args.forget:
+        ok, detail = cloud.forget_key(args.forget)
+        print(detail)
+        return 0 if ok else 1
+    if args.set:
+        provider = args.set
+        if provider not in cloud.PROVIDERS:
+            print(f"Fournisseur inconnu : {provider} (attendu : {' ou '.join(cloud.PROVIDERS)})")
+            return 2
+        value = args.value or ""
+        if not value:
+            import getpass
+
+            value = getpass.getpass(f"Clé {provider} (saisie invisible) : ")
+        ok, detail = cloud.store_key(provider, value)
+        print(detail)
+        return 0 if ok else 1
+    if args.test:
+        provider = args.test
+        ok, detail = cloud.available(provider)
+        print(detail)
+        if not ok:
+            return 1
+        worked, message = cloud.cleanup("bonjour euh je test virgule la clé", None, provider)
+        print(f"Essai réel : {'réussi — ' + message if worked else message}")
+        return 0 if worked else 1
+
+    info = cloud.describe(_load())
+    for provider in cloud.PROVIDERS:
+        ok, detail = info[provider]
+        print(f"  {provider:8} : {'prêt' if ok else 'non'} — {detail}")
+    print(f"  moteur  : {info['engine']}")
+    print(f"  relecture : {info['cleanup']}")
+    print()
+    print("Enregistrer : plume key --set mistral   (ou --set claude)")
+    print("Vérifier    : plume key --test mistral")
+    print("Oublier     : plume key --forget mistral")
+    return 0
+
+
 def cmd_undo(args: argparse.Namespace) -> int:
     """Retirer la dernière dictée (avec confirmation par défaut)."""
     from . import undo
@@ -356,6 +413,13 @@ def cmd_state(args: argparse.Namespace) -> int:
         f" — autorisation {'mémorisée' if portal_info['token'] else 'absente (plume portal --authorize)'}"
     )
     print(f"  Voix            : {'disponible' if speaker.available else 'indisponible'} (langue {speaker.language})")
+    from . import cloud
+
+    online = cloud.describe(config)
+    print(f"  Moteur choisi   : {online['engine']} · relecture : {online['cleanup']}")
+    for provider in cloud.PROVIDERS:
+        ok, detail = online[provider]
+        print(f"  {provider:15} : {'prêt' if ok else 'non'} — {detail}")
     print(f"  Dossiers        : {paths.data_dir()}")
     raccourci = shortcuts.state()
     print(
@@ -384,6 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
     dictate.add_argument("--no-type", action="store_true", help="ne pas écrire (la phrase reste lue)")
     dictate.add_argument("--no-speak", action="store_true", help="ne pas prononcer la transcription")
     dictate.add_argument("--no-notify", action="store_true", help="sans notification de fin")
+    dictate.add_argument("--no-cleanup", action="store_true", help="sans relecture du texte par un LLM")
 
     inject = subparsers.add_parser("inject", help="écrire un texte au clavier (test)")
     inject.add_argument("text", help="texte à taper dans la fenêtre focalisée")
@@ -419,6 +484,12 @@ def build_parser() -> argparse.ArgumentParser:
     portal_parser.add_argument("--delay", type=float, default=0.0, help="attendre avant de frapper")
 
     subparsers.add_parser("gui", help="ouvrir l'interface graphique")
+    key_parser = subparsers.add_parser("key", help="clés d'accès Mistral / Claude")
+    key_parser.add_argument("--set", metavar="FOURNISSEUR", help="enregistrer une clé (mistral, claude)")
+    key_parser.add_argument("--value", metavar="CLÉ", help="clé fournie directement (sinon saisie invisible)")
+    key_parser.add_argument("--forget", metavar="FOURNISSEUR", help="oublier une clé")
+    key_parser.add_argument("--test", metavar="FOURNISSEUR", help="vérifier la clé par un essai réel")
+
     undo_parser = subparsers.add_parser("undo", help="retirer la dernière dictée")
     undo_parser.add_argument("--yes", action="store_true", help="sans demander de confirmation")
     undo_parser.add_argument("--show", action="store_true", help="afficher sans rien retirer")
@@ -446,6 +517,7 @@ COMMANDS = {
     "portal": cmd_portal,
     "state": cmd_state,
     "undo": cmd_undo,
+    "key": cmd_key,
     "dictionary": cmd_dictionary,
 }
 

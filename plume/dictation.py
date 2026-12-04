@@ -172,13 +172,17 @@ class Engine:
 
     name: str
     label: str
-    kind: str  # "cli" | "python"
+    kind: str  # "cli" | "python" | "cloud"
     binaries: tuple[str, ...] = ()
     module: str = ""
     note: str = ""
 
     def available(self, python: str = "") -> bool:
         """Un moteur Python peut vivre dans l'environnement isolé de l'application."""
+        if self.kind == "cloud":
+            from . import cloud
+
+            return cloud.available(self.name)[0]
         if self.kind == "cli":
             return any(shutil.which(binary) for binary in self.binaries)
         interpreter = python or sys.executable
@@ -215,6 +219,12 @@ ENGINES: tuple[Engine, ...] = (
         kind="python",
         module="vosk",
         note="pip install vosk + modèle français ~50 Mio",
+    ),
+    Engine(
+        name="mistral",
+        label="Mistral Voxtral (en ligne — l'audio quitte la machine)",
+        kind="cloud",
+        note="clé d'accès requise : plume key --set mistral",
     ),
 )
 
@@ -803,7 +813,18 @@ def dictate(
         return DictationResult(False, engine=engine.name, detail=detail, audio_seconds=audio_seconds)
 
     text, error = "", ""
-    if live is not None:
+    if engine.kind == "cloud":
+        from . import cloud
+
+        bubble.update("Transcription par Mistral…", timeout_ms=20000)
+        note_invocation("transcription envoyée à Mistral")
+        try:
+            done, payload = cloud.transcribe(audio, config)
+        finally:
+            if not keep_audio:
+                audio.unlink(missing_ok=True)
+        text, error = (payload, "") if done else ("", payload)
+    elif live is not None:
         # Le texte est déjà reconnu : on récupère la fin du flux, sans relire le fichier.
         note_invocation("finalisation du flux de reconnaissance")
         text = live.finish()

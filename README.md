@@ -80,6 +80,36 @@ Plume essaie dans l'ordre le meilleur moyen disponible : l'**accessibilité GTK*
 la voie de Wayland et du Flatpak), puis un **vrai clavier virtuel** pour les
 terminaux et les applications qui n'exposent rien. Vous n'avez rien à choisir.
 
+## Mistral et Claude, si vous le voulez
+
+Plume marche sans réseau. Deux services en ligne existent, **désactivés par
+défaut**, et chacun ne s'active que sur votre demande explicite :
+
+| Service | Ce qui sort de la machine | Ce que ça apporte |
+|---|---|---|
+| Moteur **Mistral Voxtral** | l'**audio** de la dictée, envoyé à `api.mistral.ai` | une transcription nettement plus précise que le petit modèle local (~0,003 $/minute) |
+| **Relecture** du texte (Mistral ou Claude) | le **texte seul**, jamais l'audio | ponctuation, majuscules, « euh » et répétitions retirés |
+
+```bash
+plume key --set mistral      # enregistre la clé (saisie invisible)
+plume key --test mistral     # essai réel, pour vérifier
+plume settings --set dictation.engine=mistral      # dictée par Mistral
+plume settings --set dictation.cleanup=claude      # relecture par Claude
+plume dictate --no-cleanup   # une fois, sans relecture
+plume key --forget mistral   # oublier la clé
+```
+
+La clé est lue d'abord dans `MISTRAL_API_KEY` / `ANTHROPIC_API_KEY`, puis dans le
+trousseau GNOME (`secret-tool`), et à défaut dans `~/.config/plume/cloud.toml` en
+0600 — jamais dans la configuration de Plume, jamais affichée. Si le réseau
+manque, la clé est refusée ou la réponse est vide, Plume revient au moteur local
+sans rien perdre de votre dictée.
+
+Deux limites à connaître : **Claude ne transcrit pas l'audio** (l'API Anthropic
+n'accepte pas de son) — il ne peut que relire le texte ; et la **version Flatpak
+n'a aucun accès réseau**, donc ces deux services n'y fonctionnent pas. Pour les
+utiliser, gardez l'installation dans votre dossier personnel.
+
 ## Vos données restent chez vous
 
 - La transcription se fait en local (Vosk), **hors ligne**.

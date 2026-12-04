@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import wave
 from pathlib import Path
 from unittest import mock
@@ -1041,3 +1042,159 @@ class DictionaryTests(unittest.TestCase):
 
         self.assertIn("undo", cli.COMMANDS)
         self.assertIn("dictionary", cli.COMMANDS)
+
+
+class CloudTests(unittest.TestCase):
+    """Services en ligne : jamais par défaut, clé en 0600, échecs propres."""
+
+    def setUp(self) -> None:
+        from plume import paths
+
+        self.folder = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(paths, "config_dir", return_value=Path(self.folder.name))
+        self.patch.start()
+        self.clean_env = mock.patch.dict("os.environ", {}, clear=True)
+        self.clean_env.start()
+
+    def tearDown(self) -> None:
+        self.clean_env.stop()
+        self.patch.stop()
+        self.folder.cleanup()
+
+    def test_no_key_means_unavailable(self) -> None:
+        from plume import cloud
+
+        self.assertEqual(cloud.api_key("mistral"), "")
+        ok, detail = cloud.available("mistral")
+        self.assertFalse(ok)
+        self.assertIn("plume key --set", detail)
+
+    def test_environment_key_wins(self) -> None:
+        from plume import cloud
+
+        with mock.patch.dict("os.environ", {"MISTRAL_API_KEY": "sk-test"}):
+            self.assertEqual(cloud.api_key("mistral"), "sk-test")
+            self.assertEqual(cloud.key_source("mistral"), "variable d'environnement")
+
+    def test_key_is_stored_in_a_private_file(self) -> None:
+        from plume import cloud
+
+        with mock.patch("plume.cloud.shutil.which", return_value=None):
+            ok, detail = cloud.store_key("mistral", "sk-fichier")
+        self.assertTrue(ok)
+        self.assertIn("0600", detail)
+        path = cloud._cloud_file()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(cloud.api_key("mistral"), "sk-fichier")
+        with mock.patch("plume.cloud.shutil.which", return_value=None):
+            ok, _detail = cloud.forget_key("mistral")
+        self.assertTrue(ok)
+        self.assertEqual(cloud.api_key("mistral"), "")
+
+    def test_empty_key_is_refused(self) -> None:
+        from plume import cloud
+
+        self.assertFalse(cloud.store_key("mistral", "   ")[0])
+        self.assertFalse(cloud.store_key("inconnu", "sk")[0])
+
+    def test_transcription_sends_a_multipart_request(self) -> None:
+        from plume import cloud
+
+        audio = Path(self.folder.name) / "dictee.wav"
+        audio.write_bytes(b"RIFF" + b"\x00" * 100)
+        with mock.patch.dict("os.environ", {"MISTRAL_API_KEY": "sk-test"}), mock.patch.object(
+            cloud, "_post", return_value=(True, {"text": "Bonjour à tous."})
+        ) as poster:
+            done, text = cloud.transcribe(audio)
+        self.assertTrue(done)
+        self.assertEqual(text, "Bonjour à tous.")
+        url, body, headers, _timeout = poster.call_args[0]
+        self.assertEqual(url, "https://api.mistral.ai/v1/audio/transcriptions")
+        self.assertEqual(headers["Authorization"], "Bearer sk-test")
+        self.assertIn("multipart/form-data", headers["Content-Type"])
+        self.assertIn(b"voxtral", body)
+        self.assertIn(b'name="language"', body)
+
+    def test_transcription_without_key_never_calls_the_network(self) -> None:
+        from plume import cloud
+
+        audio = Path(self.folder.name) / "dictee.wav"
+        audio.write_bytes(b"RIFF" + b"\x00" * 100)
+        with mock.patch.object(cloud, "_post") as poster:
+            done, detail = cloud.transcribe(audio)
+        self.assertFalse(done)
+        self.assertIn("aucune clé", detail)
+        poster.assert_not_called()
+
+    def test_http_errors_are_explained(self) -> None:
+        from plume import cloud
+
+        audio = Path(self.folder.name) / "dictee.wav"
+        audio.write_bytes(b"RIFF" + b"\x00" * 10)
+        error = urllib.error.HTTPError("https://api.mistral.ai", 401, "Unauthorized", {}, None)
+        with mock.patch.dict("os.environ", {"MISTRAL_API_KEY": "sk-test"}), mock.patch(
+            "urllib.request.urlopen", side_effect=error
+        ):
+            done, detail = cloud.transcribe(audio)
+        self.assertFalse(done)
+        self.assertIn("clé refusée", detail)
+
+    def test_cleanup_sends_text_only(self) -> None:
+        from plume import cloud
+
+        with mock.patch.dict("os.environ", {"MISTRAL_API_KEY": "sk-test"}), mock.patch.object(
+            cloud, "_post", return_value=(True, {"choices": [{"message": {"content": "Bonjour, à tous."}}]})
+        ) as poster:
+            done, text = cloud.cleanup("bonjour euh à tous", None, "mistral")
+        self.assertTrue(done)
+        self.assertEqual(text, "Bonjour, à tous.")
+        url, body, _headers, _timeout = poster.call_args[0]
+        self.assertEqual(url, "https://api.mistral.ai/v1/chat/completions")
+        payload = json.loads(body)
+        self.assertIn("ponctuation", payload["messages"][0]["content"])
+        self.assertEqual(payload["messages"][1]["content"], "bonjour euh à tous")
+
+    def test_cleanup_through_claude(self) -> None:
+        from plume import cloud
+
+        answer = {"content": [{"type": "text", "text": "Bonjour."}]}
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "sk-ant"}), mock.patch.object(
+            cloud, "_post", return_value=(True, answer)
+        ) as poster:
+            done, text = cloud.cleanup("bonjour", None, "claude")
+        self.assertTrue(done)
+        self.assertEqual(text, "Bonjour.")
+        url, _body, headers, _timeout = poster.call_args[0]
+        self.assertEqual(url, "https://api.anthropic.com/v1/messages")
+        self.assertEqual(headers["x-api-key"], "sk-ant")
+        self.assertEqual(headers["anthropic-version"], "2023-06-01")
+
+    def test_suspicious_rewrite_is_rejected(self) -> None:
+        from plume import cloud
+
+        with mock.patch.dict("os.environ", {"MISTRAL_API_KEY": "sk-test"}), mock.patch.object(
+            cloud, "_post", return_value=(True, {"choices": [{"message": {"content": "x" * 500}}]})
+        ):
+            done, detail = cloud.cleanup("bonjour", None, "mistral")
+        self.assertFalse(done)
+        self.assertIn("suspecte", detail)
+
+    def test_cleanup_disabled_by_default(self) -> None:
+        from plume import cloud
+
+        self.assertFalse(cloud.cleanup("bonjour", None)[0])
+
+    def test_engine_is_last_and_off_by_default(self) -> None:
+        from plume import dictation, settings
+
+        names = [engine.name for engine in dictation.ENGINES]
+        self.assertEqual(names[-1], "mistral")
+        self.assertEqual(dictation.ENGINES[-1].kind, "cloud")
+        defaults = {setting.key: setting.default for setting in settings.SETTINGS}
+        self.assertEqual(defaults["dictation.engine"], "vosk")
+        self.assertEqual(defaults["dictation.cleanup"], "none")
+
+    def test_key_command_is_registered(self) -> None:
+        from plume import cli
+
+        self.assertIn("key", cli.COMMANDS)

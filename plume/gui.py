@@ -146,6 +146,7 @@ class PlumeWindow(Adw.ApplicationWindow):
         if code == "dictation":
             page.add(self._undo_group())
             page.add(self._dictionary_group())
+            page.add(self._cloud_group())
         return page
 
     def _undo_group(self) -> Adw.PreferencesGroup:
@@ -277,6 +278,50 @@ class PlumeWindow(Adw.ApplicationWindow):
         page = stack.get_page(new_page)
         if page is not None:
             page.set_icon_name(ICONS["dictation"])
+
+    def _cloud_group(self) -> Adw.PreferencesGroup:
+        """Clés des services en ligne : rien n'est utilisé sans elles."""
+        from . import cloud
+
+        group = Adw.PreferencesGroup(
+            title="Services en ligne (facultatif)",
+            description=(
+                "Plume fonctionne sans réseau. Une clé n'est utile que pour le moteur "
+                "Mistral (l'audio part alors chez Mistral) ou la relecture du texte."
+            ),
+        )
+        for provider in cloud.PROVIDERS:
+            ok, detail = cloud.available(provider)
+            row = Adw.ActionRow(title=f"Clé {provider}", subtitle=("prête — " if ok else "absente — ") + detail)
+            forget = Gtk.Button(label="Oublier")
+            forget.add_css_class("flat")
+            forget.connect("clicked", self._on_key_forget, provider)
+            row.add_suffix(forget)
+            group.add(row)
+
+            entry_class = getattr(Adw, "PasswordEntryRow", Adw.EntryRow)
+            entry = entry_class(title=f"Enregistrer une clé {provider}")
+            entry.set_show_apply_button(True) if hasattr(entry, "set_show_apply_button") else None
+            entry.connect("apply", self._on_key_apply, provider, entry)
+            group.add(entry)
+        return group
+
+    def _on_key_apply(self, entry: Any, provider: str) -> None:
+        from . import cloud
+
+        ok, detail = cloud.store_key(provider, entry.get_text())
+        entry.set_text("")
+        self._toast(detail, error=not ok)
+        if ok:
+            self._rebuild_dictionary()
+
+    def _on_key_forget(self, _button: Any, provider: str) -> None:
+        from . import cloud
+
+        ok, detail = cloud.forget_key(provider)
+        self._toast(detail, error=not ok)
+        if ok:
+            self._rebuild_dictionary()
 
     def _row(self, setting: settings_module.Setting) -> Gtk.Widget:
         """Construit la ligne correspondant au type du réglage."""
