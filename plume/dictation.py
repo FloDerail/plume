@@ -679,6 +679,9 @@ def clean_transcript(
         return ""
     if spoken_punctuation:
         cleaned = spoken_punctuation_to_symbols(cleaned)
+    from . import dictionary
+
+    cleaned = dictionary.apply(cleaned)
     if punctuate:
         cleaned = _capitalize_sentences(cleaned)
         if cleaned[-1] not in ".!?…":

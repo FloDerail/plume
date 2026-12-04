@@ -855,3 +855,189 @@ class FlatpakTests(unittest.TestCase):
         ):
             self.assertFalse(voice.needs_host())
             self.assertEqual(voice.spd_command("bonjour")[0], "spd-say")
+
+
+class LockTests(unittest.TestCase):
+    """Une seule dictée à la fois."""
+
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = Path(self.folder.name) / "dictation.lock"
+
+    def tearDown(self) -> None:
+        self.folder.cleanup()
+
+    def test_second_dictation_is_refused(self) -> None:
+        from plume.lock import DictationLock
+
+        first = DictationLock(self.path)
+        second = DictationLock(self.path)
+        self.assertTrue(first.acquire())
+        self.assertFalse(second.acquire())
+        self.assertIn("déjà en cours", second.detail)
+        first.release()
+        self.assertTrue(second.acquire())
+        second.release()
+
+    def test_context_manager_releases(self) -> None:
+        from plume.lock import DictationLock
+
+        with DictationLock(self.path) as guard:
+            self.assertTrue(guard.ok)
+            self.assertFalse(DictationLock(self.path).acquire())
+        self.assertTrue(DictationLock(self.path).acquire())
+
+    def test_unusable_path_never_blocks(self) -> None:
+        from plume.lock import DictationLock
+
+        # Un dossier à la place du fichier : le verrou ne peut pas s'ouvrir.
+        blocker = Path(self.folder.name) / "blocked"
+        blocker.mkdir()
+        guard = DictationLock(blocker)
+        self.assertTrue(guard.acquire())
+        self.assertIn("on continue", guard.detail)
+
+
+class UndoTests(unittest.TestCase):
+    """Annuler la dernière dictée."""
+
+    def setUp(self) -> None:
+        from plume import paths
+
+        self.folder = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(paths, "state_dir", return_value=Path(self.folder.name))
+        self.patch.start()
+
+    def tearDown(self) -> None:
+        self.patch.stop()
+        self.folder.cleanup()
+
+    def test_nothing_to_undo(self) -> None:
+        from plume import undo
+
+        ok, detail, payload = undo.check()
+        self.assertFalse(ok)
+        self.assertIsNone(payload)
+        self.assertIn("aucune", detail)
+
+    def test_record_then_check(self) -> None:
+        from plume import undo
+
+        undo.record("Bonjour à tous.", "portail (15 caractères)")
+        ok, detail, payload = undo.check()
+        self.assertTrue(ok)
+        self.assertEqual(payload["chars"], 15)
+        self.assertEqual(payload["text"], "Bonjour à tous.")
+        self.assertIn("15", detail)
+
+    def test_old_dictation_is_refused(self) -> None:
+        from plume import undo
+
+        undo.record("Texte", "portail")
+        payload = undo.last()
+        payload["at"] -= undo.MAX_AGE_S + 60
+        undo.state_path().write_text(json.dumps(payload), encoding="utf-8")
+        ok, detail, _payload = undo.check()
+        self.assertFalse(ok)
+        self.assertIn("trop ancienne", detail)
+
+    def test_too_long_is_refused(self) -> None:
+        from plume import undo
+
+        undo.record("x" * (undo.MAX_CHARS + 1))
+        ok, detail, _payload = undo.check()
+        self.assertFalse(ok)
+        self.assertIn("trop long", detail)
+
+    def test_apply_uses_the_portal_then_forgets(self) -> None:
+        from plume import undo
+
+        undo.record("Bonjour")
+        with mock.patch("plume.portal.repeat_key", return_value=(True, "5 frappes")) as presser:
+            done, detail = undo.apply({"dictation.portal_injection": True})
+        self.assertTrue(done)
+        self.assertIn("portail", detail)
+        self.assertEqual(presser.call_args[0], (undo.BACKSPACE_KEYSYM, len("Bonjour")))
+        self.assertIsNone(undo.last())
+
+    def test_apply_falls_back_to_the_keyboard(self) -> None:
+        from plume import undo
+
+        undo.record("Bonjour")
+        with mock.patch("plume.portal.in_flatpak", return_value=False), mock.patch(
+            "plume.injection.repeat_key", return_value=(True, "5 retours arrière")
+        ) as presser:
+            done, detail = undo.apply(None)
+        self.assertTrue(done)
+        self.assertIn("clavier", detail)
+        self.assertEqual(presser.call_args[0][1], len("Bonjour"))
+
+
+class DictionaryTests(unittest.TestCase):
+    """Dictionnaire personnel : mots mal entendus."""
+
+    def setUp(self) -> None:
+        from plume import paths
+
+        self.folder = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(paths, "config_dir", return_value=Path(self.folder.name))
+        self.patch.start()
+
+    def tearDown(self) -> None:
+        self.patch.stop()
+        self.folder.cleanup()
+
+    def test_empty_dictionary_changes_nothing(self) -> None:
+        from plume import dictionary
+
+        self.assertEqual(dictionary.load(), {})
+        self.assertEqual(dictionary.apply("j'ouvre drif"), "j'ouvre drif")
+
+    def test_add_remove_and_list(self) -> None:
+        from plume import dictionary
+
+        ok, _detail = dictionary.add("drif", "Drift")
+        self.assertTrue(ok)
+        self.assertEqual(dictionary.load(), {"drif": "Drift"})
+        self.assertEqual(dictionary.entries(), [("drif", "Drift")])
+        ok, _detail = dictionary.remove("drif")
+        self.assertTrue(ok)
+        self.assertEqual(dictionary.load(), {})
+        ok, detail = dictionary.remove("drif")
+        self.assertFalse(ok)
+        self.assertIn("absente", detail)
+
+    def test_empty_rule_is_refused(self) -> None:
+        from plume import dictionary
+
+        self.assertFalse(dictionary.add("", "Drift")[0])
+        self.assertFalse(dictionary.add("drif", "")[0])
+
+    def test_apply_is_whole_word_and_case_insensitive(self) -> None:
+        from plume import dictionary
+
+        dictionary.add("drif", "Drift")
+        self.assertEqual(dictionary.apply("j'ouvre Drif"), "j'ouvre Drift")
+        self.assertEqual(dictionary.apply("DRIF plante"), "Drift plante")
+        self.assertEqual(dictionary.apply("du driftwood"), "du driftwood")
+
+    def test_longest_rule_wins(self) -> None:
+        from plume import dictionary
+
+        dictionary.add("point", ".")
+        dictionary.add("point com", ".com")
+        self.assertEqual(dictionary.apply("chez moi point com"), "chez moi .com")
+
+    def test_dictionary_is_applied_to_transcripts(self) -> None:
+        from plume import dictation, dictionary
+
+        dictionary.add("drif", "Drift")
+        cleaned = dictation.clean_transcript("j'ouvre drif virgule puis vosk", True, True)
+        self.assertIn("Drift", cleaned)
+        self.assertIn(",", cleaned)
+
+    def test_commands_are_registered(self) -> None:
+        from plume import cli
+
+        self.assertIn("undo", cli.COMMANDS)
+        self.assertIn("dictionary", cli.COMMANDS)

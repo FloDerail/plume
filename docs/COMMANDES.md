@@ -16,6 +16,8 @@ Toutes les commandes s'utilisent depuis un terminal. `plume` seul affiche l'aide
 | `plume voice-on` / `voice-off` | active ou coupe les annonces vocales |
 | `plume shortcut` | affiche le raccourci installé |
 | `plume settings` | affiche tous les réglages |
+| `plume undo` | retire le texte de la dernière dictée (demande confirmation) |
+| `plume dictionary` | dictionnaire personnel : lister, ajouter, retirer |
 | `plume inject "…"` | écrit un texte au clavier, pour tester une application |
 
 ## Options des commandes principales
@@ -40,6 +42,14 @@ plume portal --forget           # oublier l'autorisation
 
 plume settings --set dictation.silence_seconds=1.5 dictation.speak_transcript=false
 plume settings --json           # sortie lisible par un script
+
+plume undo                      # affiche la dernière dictée et demande confirmation
+plume undo --show               # afficher sans rien retirer
+plume undo --yes                # retirer sans demander (script)
+
+plume dictionary                        # lister les règles
+plume dictionary --add "drif=Drift"     # corriger un mot mal entendu
+plume dictionary --remove drif          # retirer une règle
 ```
 
 ## Réglages
@@ -75,6 +85,36 @@ Ils s'écrivent dans `~/.config/plume/config.toml` et se modifient aussi depuis
 | `voice.cooldown_seconds` | `120` | délai minimal entre deux annonces |
 | `voice.max_per_hour` | `6` | quota horaire |
 
+## Dernière dictée et annulation
+
+Plume note la dernière insertion (texte, longueur, heure, canal) dans
+`~/.local/state/plume/last_dictation.json`, en 0600, pour pouvoir la retirer :
+
+- `plume undo` affiche la phrase et demande confirmation ;
+- au-delà de 10 minutes, l'annulation est refusée (le curseur a pu bouger) ;
+- au-delà de 500 caractères, elle est refusée aussi (trop de retours arrière) ;
+- la note est effacée dès qu'elle a servi, et remplacée par la dictée suivante.
+
+Dans la fenêtre de réglages, la page **Dictée** propose « Annuler la dernière
+dictée », avec une confirmation.
+
+## Dictionnaire personnel
+
+`~/.config/plume/dictionnaire.toml` corrige les mots que la reconnaissance
+entend mal, après transcription :
+
+```toml
+[remplacements]
+"drif" = "Drift"
+"vosk" = "Vosk"
+"jean" = "Jean"
+```
+
+Règles appliquées : **mot entier** (« drif » ne touche pas « driftwood »),
+**majuscules ignorées** (« Drif », « DRIF »), expressions les plus longues
+d'abord (« point com » avant « point »), 200 règles au maximum. L'édition se fait
+aussi dans la page **Dictée** de la fenêtre de réglages.
+
 ## Fichiers
 
 | Chemin | Contenu |
@@ -84,6 +124,9 @@ Ils s'écrivent dans `~/.config/plume/config.toml` et se modifient aussi depuis
 | `~/.local/share/plume/models/` | modèle de reconnaissance vocale |
 | `~/.local/share/plume/venv/` | environnement Python de Vosk |
 | `~/.local/state/plume/` | journaux de dictée |
+| `~/.local/state/plume/last_dictation.json` | dernière dictée, pour l'annulation (0600) |
+| `~/.local/state/plume/dictation.lock` | verrou : une seule dictée à la fois |
+| `~/.config/plume/dictionnaire.toml` | dictionnaire personnel |
 
 ## Dépannage express
 
@@ -94,3 +137,5 @@ Ils s'écrivent dans `~/.config/plume/config.toml` et se modifient aussi depuis
 | pas de son | `plume voice-test`, vérifier speech-dispatcher |
 | accents faux ou caractères bizarres | `plume state` (disposition lue ?), tester `plume inject "éàç" --delay 5` |
 | le micro n'est pas trouvé | `plume state`, vérifier PipeWire/PulseAudio |
+| une dictée ne démarre pas | une autre est peut-être en cours (verrou) : attendez sa fin |
+| un mot revient toujours mal orthographié | `plume dictionary --add "entendu=écrit"` |

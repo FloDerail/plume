@@ -390,6 +390,24 @@ def type_text(text: str, key_delay_s: float = KEY_DELAY_S) -> tuple[bool, str]:
         session.close()
 
 
+def repeat_key(value: int, count: int) -> tuple[bool, str]:
+    """Frappe `count` fois une même touche (retour arrière pour annuler)."""
+    if count <= 0:
+        return False, "rien à frapper"
+    session, detail = open_session()
+    if session is None:
+        return False, detail
+    try:
+        for _ in range(count):
+            session.key(value, PRESSED)
+            session.key(value, RELEASED)
+        return True, f"{count} frappes (portail)"
+    except Exception as error:  # noqa: BLE001 - session fermée, refus, etc.
+        return False, f"portail : {error}"
+    finally:
+        session.close()
+
+
 def authorize() -> tuple[bool, str]:
     """Ouvre puis referme une session : mémorise l'autorisation pour la suite."""
     session, detail = open_session()

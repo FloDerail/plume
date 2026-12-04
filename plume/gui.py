@@ -143,7 +143,140 @@ class PlumeWindow(Adw.ApplicationWindow):
         page.add(group)
         if code == "voice":
             page.add(self._tools_group())
+        if code == "dictation":
+            page.add(self._undo_group())
+            page.add(self._dictionary_group())
         return page
+
+    def _undo_group(self) -> Adw.PreferencesGroup:
+        """Retirer la dernière dictée, sans passer par le clavier."""
+        from . import undo as undo_module
+
+        group = Adw.PreferencesGroup(
+            title="Dernière dictée",
+            description=(
+                "Retire le texte de la dernière dictée, dans la fenêtre où il a été "
+                "écrit. Possible pendant quelques minutes seulement."
+            ),
+        )
+        ok, detail, payload = undo_module.check()
+        preview = str((payload or {}).get("text") or "")
+        if len(preview) > 90:
+            preview = preview[:90] + "…"
+        self._undo_row = Adw.ActionRow(
+            title="Annuler la dernière dictée",
+            subtitle=preview if ok else detail,
+        )
+        button = Gtk.Button(label="Annuler")
+        button.add_css_class("flat")
+        button.set_sensitive(ok)
+        button.connect("clicked", self._on_undo_clicked)
+        self._undo_row.add_suffix(button)
+        group.add(self._undo_row)
+        return group
+
+    def _on_undo_clicked(self, _button: Any) -> None:
+        from . import undo as undo_module
+
+        ok, detail, payload = undo_module.check()
+        if not ok or payload is None:
+            self._refresh_undo(detail, enabled=False)
+            self._toast(detail, error=True)
+            return
+
+        def confirmed() -> None:
+            done, message = undo_module.apply(self.config)
+            self._refresh_undo("" if done else message, enabled=not done)
+            self._toast(message, error=not done)
+
+        dialog = Adw.AlertDialog(
+            heading="Retirer la dernière dictée ?",
+            body=f"{payload['chars']} caractères seront effacés dans la fenêtre active.",
+        )
+        dialog.add_response("cancel", "Garder")
+        dialog.add_response("undo", "Retirer")
+        dialog.set_response_appearance("undo", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", lambda _d, response: confirmed() if response == "undo" else None)
+        dialog.present(self)
+
+    def _refresh_undo(self, detail: str, enabled: bool) -> None:
+        row = getattr(self, "_undo_row", None)
+        if row is None:
+            return
+        row.set_subtitle(detail or "aucune dictée récente")
+        row.set_sensitive(enabled)
+
+    def _dictionary_group(self) -> Adw.PreferencesGroup:
+        """Corrections personnelles : mots mal entendus par la reconnaissance."""
+        from . import dictionary
+
+        group = Adw.PreferencesGroup(
+            title="Dictionnaire personnel",
+            description=(
+                "Corrige les mots que la dictée entend mal : prénoms, noms de "
+                "logiciels, jargon. Mot entier, majuscules ignorées."
+            ),
+        )
+        rules = dictionary.entries()
+        for heard, written in rules:
+            row = Adw.ActionRow(title=written, subtitle=f"entendu : {heard}")
+            button = Gtk.Button(label="Retirer")
+            button.add_css_class("flat")
+            button.connect("clicked", self._on_dictionary_remove, heard)
+            row.add_suffix(button)
+            group.add(row)
+
+        self._dict_heard = Adw.EntryRow(title="Entendu (ex. drif)")
+        self._dict_written = Adw.EntryRow(title="Écrit (ex. Drift)")
+        add_row = Adw.ActionRow(title="Ajouter une correction")
+        add_button = Gtk.Button(label="Ajouter")
+        add_button.add_css_class("suggested-action")
+        add_button.connect("clicked", self._on_dictionary_add)
+        add_row.add_suffix(add_button)
+        group.add(self._dict_heard)
+        group.add(self._dict_written)
+        group.add(add_row)
+        if not rules:
+            group.set_description(
+                "Corrige les mots que la dictée entend mal : prénoms, noms de logiciels, "
+                "jargon. Aucune règle pour l'instant."
+            )
+        return group
+
+    def _on_dictionary_add(self, _button: Any) -> None:
+        from . import dictionary
+
+        heard = self._dict_heard.get_text()
+        written = self._dict_written.get_text()
+        ok, detail = dictionary.add(heard, written)
+        self._toast(detail, error=not ok)
+        if ok:
+            self._dict_heard.set_text("")
+            self._dict_written.set_text("")
+            self._rebuild_dictionary()
+
+    def _on_dictionary_remove(self, _button: Any, heard: str) -> None:
+        from . import dictionary
+
+        ok, detail = dictionary.remove(heard)
+        self._toast(detail, error=not ok)
+        if ok:
+            self._rebuild_dictionary()
+
+    def _rebuild_dictionary(self) -> None:
+        """Reconstruit la page Dictée pour refléter les règles enregistrées."""
+        stack = getattr(self, "stack", None)
+        if stack is None:
+            return
+        child = stack.get_child_by_name("dictation")
+        if child is None:
+            return
+        new_page = self._settings_page("dictation")
+        stack.remove(child)
+        stack.add_titled(new_page, "dictation", "Dictée")
+        page = stack.get_page(new_page)
+        if page is not None:
+            page.set_icon_name(ICONS["dictation"])
 
     def _row(self, setting: settings_module.Setting) -> Gtk.Widget:
         """Construit la ligne correspondant au type du réglage."""

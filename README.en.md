@@ -34,6 +34,8 @@ subscription — and your voice never leaves the machine.
   writing channel is used.
 - **You punctuate by speaking**: “virgule”, “point”, “point d'interrogation”,
   “nouvelle ligne”.
+- **Mistake? Undo it.** The last dictation is removed in one call
+  (`plume undo`), no mouse selection needed.
 
 ## Features
 
@@ -43,6 +45,8 @@ subscription — and your voice never leaves the machine.
   the settings window).
 - Automatic stop on silence, adjustable threshold, optional duration cap.
 - Dictated punctuation and light formatting (capital at the start of a sentence).
+- **Personal dictionary**: words the recogniser mishears (“drif” for Drift, a
+  name, jargon) are fixed automatically, whole word, case ignored.
 - **Types everywhere**: GTK editors, LibreOffice, browsers, terminals, web fields.
 - **Reads the sentence aloud** with the language, rate and volume you chose.
 
@@ -52,8 +56,8 @@ subscription — and your voice never leaves the machine.
   time. No permanent service.
 - A **bubble** at the bottom centre of the main screen shows the listening state,
   without stealing focus.
-- No content kept: dictations are not archived, except in the field where you
-  wrote them.
+- Nothing archived: the last sentence is noted for a few minutes, in a file only
+  you can read, purely so it can be undone — then erased.
 
 **Settings, with no file to edit**
 
@@ -131,6 +135,8 @@ plume dictate             # dictate now
 plume state               # microphone, engine, typing, voice, shortcut
 plume portal              # typing permission (GNOME portal)
 plume settings            # every setting
+plume undo                # remove the last dictation
+plume dictionary          # personal dictionary (misheard words)
 ```
 
 Every command, option and configuration key is described in

@@ -34,6 +34,8 @@ clé, aucun abonnement, et votre voix ne part nulle part.
   quelle que soit la technique d'écriture utilisée.
 - **Vous ponctuez en parlant** : « virgule », « point », « point d'interrogation »,
   « point d'exclamation », « nouvelle ligne ».
+- **Vous vous trompez, vous annulez** : le texte de la dernière dictée se retire
+  d'un clic (`plume undo`), sans le sélectionner à la souris.
 
 ## Fonctionnalités
 
@@ -43,6 +45,11 @@ clé, aucun abonnement, et votre voix ne part nulle part.
   depuis la fenêtre de réglages).
 - Arrêt automatique au silence, seuil réglable, plafond de durée optionnel.
 - **Ponctuation dictée** et mise en forme légère (majuscule en début de phrase).
+- **Dictionnaire personnel** : les mots que la reconnaissance entend mal
+  (« drif » pour Drift, un prénom, du jargon) sont corrigés automatiquement,
+  mot entier et majuscules ignorées.
+- **Annuler la dernière dictée** (`plume undo`) : le texte inséré est retiré en
+  rejouant des retours arrière, avec confirmation et limite de temps.
 - **Écriture partout** : éditeurs GTK, LibreOffice, navigateurs, terminaux,
   champs de formulaires.
 - **Lecture à voix haute** de la phrase, avec la langue, le débit et le volume
@@ -54,8 +61,9 @@ clé, aucun abonnement, et votre voix ne part nulle part.
   secondes à la fois. Aucun service permanent.
 - Une **bulle** en bas au centre de l'écran principal indique l'écoute, sans
   voler le focus ni gêner le travail en cours.
-- Aucun contenu conservé : la dictée n'est pas archivée, sinon dans le champ où
-  vous l'avez écrite.
+- Rien n'est archivé : la dernière phrase reste notée quelques minutes, dans un
+  fichier lisible par vous seul, uniquement pour pouvoir l'annuler — puis elle
+  est effacée.
 
 **Les réglages, sans fichier à éditer**
 
@@ -140,6 +148,8 @@ plume dictate             # dicter maintenant
 plume state               # micro, moteur, écriture, voix, raccourci
 plume portal              # l'autorisation d'écriture (portail GNOME)
 plume settings            # tous les réglages
+plume undo                # retirer la dernière dictée
+plume dictionary          # dictionnaire personnel (mots mal entendus)
 ```
 
 Chaque commande, option et clé de configuration est décrite dans

@@ -86,3 +86,33 @@ def type_text(text: str, key_delay_ms: int = KEY_DELAY_MS) -> tuple[bool, str]:
     if notes:
         note += " (" + " ; ".join(notes) + ")"
     return True, note
+
+
+def repeat_key(keycode: int, count: int, key_delay_ms: int = KEY_DELAY_MS) -> tuple[bool, str]:
+    """Frappe `count` fois une touche par son nom (`ydotool key --repeat`).
+
+    `keycode` n'est pas utilisé : ydotool 1.x attend des noms de touches
+    (« Backspace »). Il est conservé pour que l'appelant raisonne en evdev.
+    """
+    if count <= 0:
+        return False, "rien à frapper"
+    ok, detail = available()
+    if not ok:
+        return False, detail
+    result = run(
+        [
+            "ydotool",
+            "key",
+            "--key-delay",
+            str(max(1, key_delay_ms)),
+            "--repeat",
+            str(int(count)),
+            "Backspace",
+        ],
+        timeout=120,
+    )
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout or "").strip().splitlines()
+        reason = message[-1] if message else f"code {result.returncode}"
+        return False, f"frappes refusées : {reason[:160]}"
+    return True, f"{count} retours arrière (clavier)"

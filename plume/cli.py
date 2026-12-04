@@ -63,7 +63,16 @@ def cmd_dictate(args: argparse.Namespace) -> int:
     ceiling = f", plafond {limit:.0f} s" if limit > 0 else ""
     print(f"Parlez maintenant… (arrêt après {silence:g} s de silence{ceiling})")
 
-    result = dictation.dictate(seconds=args.seconds, config=config, engine_name=args.engine or "")
+    from . import lock
+
+    guard = lock.DictationLock()
+    if not guard.acquire():
+        print(guard.detail)
+        return 1
+    try:
+        result = dictation.dictate(seconds=args.seconds, config=config, engine_name=args.engine or "")
+    finally:
+        guard.release()
     if not result.ok:
         print(f"Échec ({result.engine}) : {result.detail}")
         return 1
@@ -273,6 +282,55 @@ def cmd_gui(_args: argparse.Namespace) -> int:
 
 
 # --- état ------------------------------------------------------------------
+def cmd_undo(args: argparse.Namespace) -> int:
+    """Retirer la dernière dictée (avec confirmation par défaut)."""
+    from . import undo
+
+    ok, detail, payload = undo.check()
+    if not ok or payload is None:
+        print(detail)
+        return 1
+    preview = str(payload.get("text") or "")
+    if len(preview) > 160:
+        preview = preview[:160] + "…"
+    print(f"Dernière dictée ({payload['chars']} caractères) :")
+    print(f"  {preview}")
+    if args.show:
+        return 0
+    if not args.yes:
+        answer = input("La retirer ? [o/N] ").strip().lower()
+        if answer not in {"o", "oui", "y", "yes"}:
+            print("Annulé.")
+            return 1
+    done, message = undo.apply(_load())
+    print(message)
+    return 0 if done else 1
+
+
+def cmd_dictionary(args: argparse.Namespace) -> int:
+    """Lister, ajouter ou retirer des corrections personnelles."""
+    from . import dictionary
+
+    if args.add:
+        source, _, target = args.add.partition("=")
+        ok, detail = dictionary.add(source, target)
+        print(detail)
+        return 0 if ok else 1
+    if args.remove:
+        ok, detail = dictionary.remove(args.remove)
+        print(detail)
+        return 0 if ok else 1
+    rules = dictionary.entries()
+    if not rules:
+        print("Dictionnaire vide.")
+        print('Ajouter : plume dictionary --add "drif=Drift"')
+        return 0
+    for heard, written in rules:
+        print(f"  {heard} → {written}")
+    print(f"\n{len(rules)} règle(s) — fichier : {dictionary.path()}")
+    return 0
+
+
 def cmd_state(args: argparse.Namespace) -> int:
     """État complet : micro, moteur, voix, raccourci, dossiers."""
     from . import shortcuts
@@ -361,6 +419,16 @@ def build_parser() -> argparse.ArgumentParser:
     portal_parser.add_argument("--delay", type=float, default=0.0, help="attendre avant de frapper")
 
     subparsers.add_parser("gui", help="ouvrir l'interface graphique")
+    undo_parser = subparsers.add_parser("undo", help="retirer la dernière dictée")
+    undo_parser.add_argument("--yes", action="store_true", help="sans demander de confirmation")
+    undo_parser.add_argument("--show", action="store_true", help="afficher sans rien retirer")
+
+    dictionary_parser = subparsers.add_parser(
+        "dictionary", help="dictionnaire personnel (corriger les mots mal entendus)"
+    )
+    dictionary_parser.add_argument("--add", metavar="ENTENDU=ÉCRIT", help='ex. "drif=Drift"')
+    dictionary_parser.add_argument("--remove", metavar="ENTENDU", help="retirer une règle")
+
     subparsers.add_parser("state", help="état complet de Plume")
     return parser
 
@@ -377,6 +445,8 @@ COMMANDS = {
     "gui": cmd_gui,
     "portal": cmd_portal,
     "state": cmd_state,
+    "undo": cmd_undo,
+    "dictionary": cmd_dictionary,
 }
 
 

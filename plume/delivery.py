@@ -112,6 +112,10 @@ def deliver(
     if write:
         try:
             result.written, result.write_detail = write_text(cleaned, config)
+            if result.written:
+                from . import undo
+
+                undo.record(cleaned, result.write_detail)
         except Exception as error:  # noqa: BLE001 - la livraison ne doit pas mourir
             result.written, result.write_detail = False, f"échec : {error}"
     else:
