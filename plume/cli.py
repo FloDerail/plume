@@ -234,6 +234,17 @@ def cmd_settings(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gui(_args: argparse.Namespace) -> int:
+    """Ouvre l'interface graphique de Plume (GTK 4 / libadwaita)."""
+    try:
+        from .gui import main as gui_main
+    except (ImportError, ValueError) as error:
+        print(f"Interface graphique indisponible : {error}")
+        print("Installez python3-gi, gir1.2-gtk-4.0 et gir1.2-adw-1.")
+        return 1
+    return gui_main([sys.argv[0]])
+
+
 # --- état ------------------------------------------------------------------
 def cmd_state(args: argparse.Namespace) -> int:
     """État complet : micro, moteur, voix, raccourci, dossiers."""
@@ -307,6 +318,7 @@ def build_parser() -> argparse.ArgumentParser:
     settings_parser.add_argument("--set", nargs="+", metavar="clé=valeur")
     settings_parser.add_argument("--json", action="store_true")
 
+    subparsers.add_parser("gui", help="ouvrir l'interface graphique")
     subparsers.add_parser("state", help="état complet de Plume")
     return parser
 
@@ -320,6 +332,7 @@ COMMANDS = {
     "voice-off": cmd_voice_off,
     "shortcut": cmd_shortcut,
     "settings": cmd_settings,
+    "gui": cmd_gui,
     "state": cmd_state,
 }
 

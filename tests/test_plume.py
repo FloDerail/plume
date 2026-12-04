@@ -649,3 +649,56 @@ class DictationDeliveryWiringTests(unittest.TestCase):
             code = cli.cmd_dictate(self._args(no_type=True))
         self.assertEqual(code, 0)
         self.assertFalse(deliverer.call_args.kwargs["write"])
+
+
+class GuiTests(unittest.TestCase):
+    """Interface graphique : partie pure, utilisable sans affichage."""
+
+    def setUp(self) -> None:
+        try:
+            from plume import gui  # noqa: F401
+        except ImportError as error:  # gi/GTK4 absent : la partie console reste testable
+            self.skipTest(f"GTK4/libadwaita indisponible : {error}")
+
+    def test_app_id_is_stable(self) -> None:
+        from plume import gui
+
+        self.assertEqual(gui.APP_ID, "fr.plume.Plume")
+
+    def test_settings_are_split_between_pages(self) -> None:
+        from plume import gui
+
+        pages = gui.split_settings()
+        self.assertEqual(set(pages), {"dictation", "voice"})
+        self.assertTrue(pages["dictation"])
+        self.assertTrue(all(setting.key.startswith("dictation.") for setting in pages["dictation"]))
+        self.assertTrue(all(not setting.key.startswith("dictation.") for setting in pages["voice"]))
+
+    def test_every_setting_appears_once(self) -> None:
+        from plume import gui
+
+        pages = gui.split_settings()
+        keys = [setting.key for group in pages.values() for setting in group]
+        self.assertEqual(len(keys), len(set(keys)))
+
+    def test_pretty_renders_shortcut(self) -> None:
+        from plume import gui
+
+        self.assertEqual(gui.pretty("<Super>F9"), "Super + F9")
+        self.assertEqual(gui.pretty(""), "aucune")
+
+    def test_gui_is_a_command(self) -> None:
+        from plume import cli
+
+        self.assertIn("gui", cli.COMMANDS)
+
+    def test_shortcut_choices_are_labelled(self) -> None:
+        from plume import gui
+
+        choices = gui.shortcut_choices()
+        self.assertTrue(choices)
+        for binding, label, note, free in choices:
+            self.assertTrue(binding.startswith("<"))
+            self.assertIsInstance(label, str)
+            self.assertIsInstance(note, str)
+            self.assertIsInstance(free, bool)

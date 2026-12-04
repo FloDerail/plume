@@ -52,7 +52,7 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
-Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-atspi-2.0, gir1.2-gtk-4.0
+Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-atspi-2.0, gir1.2-gtk-4.0, gir1.2-adw-1
 Recommends: ydotool, speech-dispatcher, python3-vosk
 Maintainer: Plume <plume@localhost>
 Description: Plume — dictée vocale locale pour Linux

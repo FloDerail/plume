@@ -1,0 +1,483 @@
+"""Interface graphique de Plume (GTK 4 / libadwaita).
+
+Une fenêtre unique, quatre pages :
+
+* **Dictée** — silence de fin, plafond, ponctuation, écriture, bulle ;
+* **Voix** — annonces, langue, débit, volume, lecture de la transcription ;
+* **Raccourci** — combinaison actuelle, propositions libres, saisie libre,
+  diagnostic de la capture réelle par GNOME ;
+* **État** — micro, moteur Vosk, écriture AT-SPI, clavier, voix.
+
+Chaque changement est écrit immédiatement dans ``~/.config/plume/config.toml``
+par :func:`plume.settings.apply` : une valeur refusée laisse la configuration
+intacte et l'interface revient à l'état précédent.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
+
+from . import __version__, injection, paths, shortcuts  # noqa: E402
+from . import settings as settings_module  # noqa: E402
+from .config import load_config  # noqa: E402
+from .dictation import describe_state  # noqa: E402
+from .notifications.voice import build_speaker, speak_text  # noqa: E402
+from .typing import environment_ok  # noqa: E402
+
+APP_ID = "fr.plume.Plume"
+
+ICONS = {
+    "dictation": "audio-input-microphone-symbolic",
+    "voice": "audio-speakers-symbolic",
+    "shortcut": "preferences-desktop-keyboard-shortcuts-symbolic",
+    "state": "dialog-information-symbolic",
+}
+
+
+# --- partie pure (testable sans affichage) ---------------------------------
+def split_settings() -> dict[str, list[settings_module.Setting]]:
+    """Répartit les réglages par page : dictée et voix."""
+    pages: dict[str, list[settings_module.Setting]] = {"dictation": [], "voice": []}
+    for setting in settings_module.for_group("voice"):
+        page = "dictation" if setting.key.startswith("dictation.") else "voice"
+        pages[page].append(setting)
+    return pages
+
+
+def shortcut_choices() -> list[tuple[str, str, str, bool]]:
+    """(combinaison, libellé, note, libre) pour chaque proposition."""
+    choices: list[tuple[str, str, str, bool]] = []
+    for binding, label, note in shortcuts.SUGGESTIONS:
+        choices.append((binding, label, note, not shortcuts.conflicts(binding)))
+    return choices
+
+
+def pretty(binding: str) -> str:
+    """« <Super>F9 » → « Super + F9 »."""
+    return (
+        binding.replace("<Super>", "Super + ")
+        .replace("<Control>", "Ctrl + ")
+        .replace("<Alt>", "Alt + ")
+        .replace("<Shift>", "Maj + ")
+        or "aucune"
+    )
+
+
+# --- fenêtre ---------------------------------------------------------------
+class PlumeWindow(Adw.ApplicationWindow):
+    """Réglages et outils de Plume."""
+
+    def __init__(self, application: Any = None) -> None:
+        super().__init__(
+            application=application,
+            title="Plume",
+            default_width=760,
+            default_height=720,
+        )
+        self.config = load_config()
+        self._rows: dict[str, Gtk.Widget] = {}
+        self._banner: Adw.Banner | None = None
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(
+            Adw.WindowTitle(title="Plume", subtitle=f"Dictée vocale locale — {__version__}")
+        )
+        dictate_button = Gtk.Button(label="Dicter maintenant")
+        dictate_button.add_css_class("suggested-action")
+        dictate_button.connect("clicked", self._on_dictate)
+        header.pack_start(dictate_button)
+        toolbar.add_top_bar(header)
+
+        self.toast_overlay = Adw.ToastOverlay()
+        self.stack = Adw.ViewStack()
+        for code, title, builder in (
+            ("dictation", "Dictée", self._settings_page),
+            ("voice", "Voix", self._settings_page),
+            ("shortcut", "Raccourci", None),
+            ("state", "État", None),
+        ):
+            child = builder(code) if builder else getattr(self, f"_{code}_page")()
+            self.stack.add_titled(child, code, title)
+            # L'icône se pose sur la page, pas sur la pile (GTK 4.10).
+            page = self.stack.get_page(child)
+            if page is not None and code in ICONS:
+                page.set_icon_name(ICONS[code])
+        header.pack_end(Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE))
+
+        self.toast_overlay.set_child(self.stack)
+        toolbar.set_content(self.toast_overlay)
+        self.set_content(toolbar)
+        self._refresh_state()
+
+    # --- utilitaires ------------------------------------------------------
+    def _toast(self, message: str) -> None:
+        if len(message) > 180:
+            message = message[:177] + "…"
+        self.toast_overlay.add_toast(Adw.Toast.new(message))
+
+    def _settings_page(self, code: str) -> Gtk.Widget:
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(
+            title="Dictée" if code == "dictation" else "Voix",
+            description=(
+                "Le texte est écrit dans la fenêtre active puis prononcé."
+                if code == "dictation"
+                else "Annonces et lecture à voix haute (speech-dispatcher, local)."
+            ),
+        )
+        for setting in split_settings()[code]:
+            row = self._row(setting)
+            group.add(row)
+            self._rows[setting.key] = row
+        page.add(group)
+        if code == "voice":
+            page.add(self._tools_group())
+        return page
+
+    def _row(self, setting: settings_module.Setting) -> Gtk.Widget:
+        """Construit la ligne correspondant au type du réglage."""
+        current = self.config.get(setting.key, setting.default)
+        if setting.kind == settings_module.BOOL:
+            row = Adw.SwitchRow(title=setting.label, subtitle=setting.help)
+            row.set_active(bool(current))
+            row.connect("notify::active", self._on_bool, setting)
+            return row
+        if setting.kind == settings_module.FLOAT:
+            row = Adw.SpinRow.new_with_range(
+                setting.minimum or 0, setting.maximum or 10, setting.step or 0.1
+            )
+            row.set_title(setting.label)
+            if setting.help:
+                row.set_subtitle(setting.help)
+            row.set_digits(1)
+            row.set_value(float(current or 0))
+            row.connect("notify::value", self._on_number, setting)
+            return row
+        if setting.kind == settings_module.INT:
+            row = Adw.SpinRow.new_with_range(
+                setting.minimum or 0, setting.maximum or 600, 1
+            )
+            row.set_title(setting.label)
+            if setting.help:
+                row.set_subtitle(setting.help)
+            row.set_value(int(current or 0))
+            row.connect("notify::value", self._on_number, setting)
+            return row
+        if setting.kind == settings_module.CHOICE and setting.choices:
+            names = [choice for choice in setting.choices]
+            row = Adw.ComboRow(title=setting.label, model=Gtk.StringList.new(names))
+            if str(current) in names:
+                row.set_selected(names.index(str(current)))
+            row.connect("notify::selected", self._on_choice, setting)
+            return row
+        row = Adw.ActionRow(title=setting.label, subtitle=str(current))
+        return row
+
+    # --- enregistrement ---------------------------------------------------
+    def _save(self, setting: settings_module.Setting, value: Any, widget: Gtk.Widget) -> None:
+        modified, errors, path = settings_module.apply({setting.key: value}, self.config)
+        if errors:
+            self._toast(" ; ".join(errors))
+            self._revert(setting, widget)
+            return
+        if not modified:
+            return
+        self.config = load_config()
+        self._toast(f"{setting.label} : enregistré")
+        if setting.key.startswith(("voice.", "dictation.")):
+            self._refresh_state()
+        if path is not None:
+            self._rows.get("__path__", None)
+
+    def _revert(self, setting: settings_module.Setting, widget: Gtk.Widget) -> None:
+        current = load_config().get(setting.key, setting.default)
+        try:
+            if isinstance(widget, Adw.SwitchRow):
+                widget.handler_block_by_func(self._on_bool)
+                widget.set_active(bool(current))
+                widget.handler_unblock_by_func(self._on_bool)
+            elif isinstance(widget, Adw.SpinRow):
+                widget.set_value(float(current or 0))
+            elif isinstance(widget, Adw.ComboRow):
+                names = list(widget.get_model())
+                if str(current) in [item.get_string() for item in names]:
+                    widget.set_selected([item.get_string() for item in names].index(str(current)))
+        except Exception:  # noqa: BLE001 - jamais bloquant
+            pass
+
+    def _on_bool(self, row: Adw.SwitchRow, _param: Any, setting: settings_module.Setting) -> None:
+        self._save(setting, "true" if row.get_active() else "false", row)
+
+    def _on_number(self, row: Adw.SpinRow, _param: Any, setting: settings_module.Setting) -> None:
+        value = row.get_value()
+        self._save(setting, value if setting.kind == settings_module.FLOAT else int(value), row)
+
+    def _on_choice(self, row: Adw.ComboRow, _param: Any, setting: settings_module.Setting) -> None:
+        index = int(row.get_selected())
+        if 0 <= index < len(setting.choices):
+            self._save(setting, setting.choices[index], row)
+
+    # --- outils -----------------------------------------------------------
+    def _tools_group(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(
+            title="Outils", description="Vérifications immédiates, sans rien modifier."
+        )
+        test_voice = Adw.ActionRow(
+            title="Tester la voix",
+            subtitle="Prononce une phrase avec la voix et le volume configurés",
+        )
+        button = Gtk.Button(label="Tester")
+        button.add_css_class("flat")
+        button.connect("clicked", self._on_test_voice, test_voice)
+        test_voice.add_suffix(button)
+        group.add(test_voice)
+
+        test_typing = Adw.ActionRow(
+            title="Tester l'écriture au clavier",
+            subtitle="Après 3 secondes, écrit « test éàç 123 » dans la fenêtre active",
+        )
+        typing_button = Gtk.Button(label="Lancer")
+        typing_button.add_css_class("flat")
+        typing_button.connect("clicked", self._on_test_typing, test_typing)
+        test_typing.add_suffix(typing_button)
+        group.add(test_typing)
+
+        folder = Adw.ActionRow(
+            title="Dossier de Plume",
+            subtitle=str(paths.data_dir()),
+        )
+        open_button = Gtk.Button(label="Ouvrir")
+        open_button.add_css_class("flat")
+        open_button.connect("clicked", self._on_open_folder, folder)
+        folder.add_suffix(open_button)
+        group.add(folder)
+        return group
+
+    def _on_test_voice(self, _button: Any, row: Adw.ActionRow) -> None:
+        ok, detail = speak_text("Bonjour, je suis Plume. La dictée est prête.", self.config)
+        row.set_subtitle(detail if ok else f"Échec : {detail}")
+        self._refresh_state()
+
+    def _on_test_typing(self, button: Any, row: Adw.ActionRow) -> None:
+        available, detail = injection.available()
+        if not available:
+            row.set_subtitle(detail)
+            return
+        row.set_subtitle("Cliquez maintenant dans la fenêtre cible…")
+        button.set_sensitive(False)
+
+        def worker() -> None:
+            import time
+
+            time.sleep(3.0)
+            ok, message = injection.type_text("test éàç 123")
+            GLib.idle_add(self._typing_done, row, button, ok, message)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _typing_done(self, row: Adw.ActionRow, button: Any, ok: bool, message: str) -> bool:
+        row.set_subtitle(message if ok else f"Échec : {message}")
+        button.set_sensitive(True)
+        return False
+
+    def _on_open_folder(self, _button: Any, row: Adw.ActionRow) -> None:
+        target = str(paths.data_dir())
+        try:
+            subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            row.set_subtitle(target)
+        except OSError as error:
+            row.set_subtitle(f"Impossible d'ouvrir : {error}")
+
+    def _on_dictate(self, _button: Any) -> None:
+        """Lance une dictée dans un processus séparé (la fenêtre garde son focus)."""
+        script = Path(__file__).resolve().parent.parent / "bin" / "plume"
+        try:
+            subprocess.Popen(
+                [str(script), "dictate"] if script.exists() else ["plume", "dictate"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self._toast("Dictée lancée : parlez, l'écoute s'arrête au silence.")
+        except OSError as error:
+            self._toast(f"Lancement impossible : {error}")
+
+    # --- raccourci --------------------------------------------------------
+    def _shortcut_page(self) -> Gtk.Widget:
+        from . import shortcuts as shortcuts_module
+
+        page = Adw.PreferencesPage()
+        current = shortcuts_module.state()
+        group = Adw.PreferencesGroup(
+            title="Raccourci de dictée",
+            description="GNOME n'accepte qu'une combinaison réellement libre.",
+        )
+        self._shortcut_row = Adw.ActionRow(
+            title="Combinaison actuelle",
+            subtitle=(
+                f"{pretty(current.binding)} → {current.command}"
+                if current.installed
+                else "aucune : choisissez une combinaison ci-dessous"
+            ),
+        )
+        self._shortcut_row.add_prefix(Gtk.Image.new_from_icon_name(ICONS["shortcut"]))
+        group.add(self._shortcut_row)
+
+        choices = shortcut_choices()
+        self._bindings = [binding for binding, _label, _note, _free in choices]
+        labels = [
+            f"{label} — {'libre' if free else 'déjà pris'}"
+            + (f" ({note})" if note else "")
+            for _binding, label, note, free in choices
+        ]
+        self._shortcut_combo = Adw.ComboRow(
+            title="Combinaisons proposées", model=Gtk.StringList.new(labels)
+        )
+        if current.installed and current.binding in self._bindings:
+            self._shortcut_combo.set_selected(self._bindings.index(current.binding))
+        self._shortcut_combo.connect("notify::selected", self._on_shortcut_chosen)
+        group.add(self._shortcut_combo)
+
+        entry = Adw.EntryRow(title="Autre combinaison (ex. Super + H, Ctrl+Alt+D)")
+        apply_button = Gtk.Button(label="Appliquer")
+        apply_button.add_css_class("flat")
+        apply_button.connect("clicked", self._on_shortcut_custom, entry)
+        entry.add_suffix(apply_button)
+        group.add(entry)
+        page.add(group)
+
+        diagnostics = Adw.PreferencesGroup(
+            title="Diagnostic",
+            description="Ce que GNOME répond vraiment quand on lui demande la capture.",
+        )
+        self._diagnostic_row = Adw.ActionRow(title="Vérifier la capture", subtitle="—")
+        check = Gtk.Button(label="Vérifier")
+        check.add_css_class("flat")
+        check.connect("clicked", self._on_diagnose, self._diagnostic_row)
+        self._diagnostic_row.add_suffix(check)
+        diagnostics.add(self._diagnostic_row)
+        page.add(diagnostics)
+        return page
+
+    def _on_shortcut_chosen(self, row: Adw.ComboRow, _param: Any) -> None:
+        index = int(row.get_selected())
+        if 0 <= index < len(getattr(self, "_bindings", [])):
+            self._install_shortcut(self._bindings[index])
+
+    def _on_shortcut_custom(self, _button: Any, entry: Adw.EntryRow) -> None:
+        text = entry.get_text().strip()
+        if not text:
+            self._toast("Saisissez une combinaison, par exemple Super + H")
+            return
+        self._install_shortcut(text)
+
+    def _install_shortcut(self, binding: str) -> None:
+        cleaned, error = shortcuts.validate_binding(binding)
+        if error:
+            self._toast(f"Combinaison refusée : {error}")
+            return
+        self._toast(f"Installation de {pretty(cleaned)}… (vérification de la capture)")
+
+        def worker() -> None:
+            ok, detail = shortcuts.apply_binding(cleaned)
+            GLib.idle_add(self._shortcut_done, ok, detail)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _shortcut_done(self, ok: bool, detail: str) -> bool:
+        self._toast(detail)
+        current = shortcuts.state()
+        self._shortcut_row.set_subtitle(
+            f"{pretty(current.binding)} → {current.command}" if current.installed else detail
+        )
+        return False
+
+    def _on_diagnose(self, _button: Any, row: Adw.ActionRow) -> None:
+        lines = shortcuts.diagnose()
+        self._diagnostic_row.set_subtitle(" · ".join(lines[:4]))
+        self._toast("Diagnostic du raccourci enregistré")
+
+    # --- état -------------------------------------------------------------
+    def _state_page(self) -> Gtk.Widget:
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(
+            title="État de Plume", description="Ce qui est prêt, ce qui manque."
+        )
+        self._state_rows: dict[str, Adw.ActionRow] = {}
+        for key, title in (
+            ("engine", "Reconnaissance vocale"),
+            ("typing", "Écriture AT-SPI"),
+            ("keyboard", "Frappes clavier (ydotool)"),
+            ("voice", "Voix (speech-dispatcher)"),
+            ("shortcut", "Raccourci"),
+        ):
+            row = Adw.ActionRow(title=title, subtitle="…")
+            self._state_rows[key] = row
+            group.add(row)
+        page.add(group)
+
+        refresh_group = Adw.PreferencesGroup()
+        refresh_row = Adw.ActionRow(title="Rafraîchir", subtitle="Relit micro, moteur et permissions")
+        refresh = Gtk.Button(label="Rafraîchir")
+        refresh.add_css_class("flat")
+        refresh.connect("clicked", lambda _b: self._refresh_state(toast=True))
+        refresh_row.add_suffix(refresh)
+        refresh_group.add(refresh_row)
+        page.add(refresh_group)
+        return page
+
+    def _refresh_state(self, toast: bool = False) -> None:
+        state = describe_state(self.config)
+        rows = getattr(self, "_state_rows", {})
+        if not rows:
+            return
+        engines = ", ".join(state["engines"]) or "aucun moteur"
+        rows["engine"].set_subtitle(
+            f"{engines} — capture {state['capture'] or 'aucune'}"
+            + (" — prêt" if state["ready"] else "")
+        )
+        ready, detail = environment_ok()
+        rows["typing"].set_subtitle(("oui — " if ready else "non — ") + detail)
+        available, inject_detail = injection.available()
+        rows["keyboard"].set_subtitle(("oui — " if available else "non — ") + inject_detail)
+        speaker = build_speaker(self.config)
+        rows["voice"].set_subtitle(
+            f"{'disponible' if speaker.available else 'indisponible'} — langue {speaker.language}"
+        )
+        current = shortcuts.state()
+        rows["shortcut"].set_subtitle(
+            f"{pretty(current.binding)}" if current.installed else "aucun raccourci installé"
+        )
+        if toast:
+            self._toast("État actualisé")
+
+
+class PlumeApplication(Adw.Application):
+    """Application Adw : une fenêtre, instance unique."""
+
+    def __init__(self) -> None:
+        super().__init__(application_id=APP_ID, flags=0)
+        self.window: PlumeWindow | None = None
+
+    def do_activate(self) -> None:  # noqa: N802 - nom imposé par GObject
+        if self.window is None:
+            self.window = PlumeWindow(application=self)
+        self.window.present()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Point d'entrée de l'interface graphique."""
+    os.environ.setdefault("GDK_BACKEND", "wayland,x11")
+    app = PlumeApplication()
+    return app.run(argv if argv is not None else [os.path.basename(__file__)])

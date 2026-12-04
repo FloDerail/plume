@@ -20,6 +20,7 @@ you speak  →  Vosk (local)  →  text  →  typed into the focused window
 | Punctuation | spoken words become signs: “virgule”, “point”, “point d'interrogation”, “nouvelle ligne” |
 | Bubble | a small overlay at the bottom centre while listening, with live transcription |
 | Shortcut | `plume shortcut` suggests free combinations and checks that GNOME really grabs them |
+| GUI | `plume gui`: a GTK4/libadwaita settings window (Dictation, Voice, Shortcut, Status) with instant saving and “Test voice” / “Test typing” buttons |
 
 ## Install
 
@@ -47,9 +48,10 @@ plume dictate             # dictate now: types and speaks
 plume text "bonjour virgule ça va point d'interrogation"
 plume shortcut --auto     # pick a combination GNOME actually grabs
 plume settings            # all settings
+plume gui                 # graphical settings window
 ```
 
-Default shortcut: **Super + T**.
+Default shortcut: **Super + F9**.
 
 ## Privacy
 

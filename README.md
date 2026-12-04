@@ -19,6 +19,7 @@ vous parlez  →  Vosk (local)  →  texte  →  écrit dans la fenêtre active
 | Parole | la transcription est prononcée (speech-dispatcher), avec la langue, le débit et le volume configurés |
 | Ponctuation | les mots prononcés deviennent des signes : « virgule », « point », « point d'interrogation », « nouvelle ligne »… |
 | Bulle | une pastille discrète en bas au centre pendant l'écoute, avec la transcription en direct |
+| Interface | `plume gui` : fenêtre de réglages GTK4/libadwaita (Dictée, Voix, Raccourci, État), enregistrement immédiat, boutons « Tester la voix » et « Tester l'écriture » |
 | Réglages | `plume settings`, plus de 20 réglages (seuil de silence, plafond, ponctuation, voix, bulle, injection clavier) |
 | Raccourci | `plume shortcut` : propose des combinaisons libres, vérifie que GNOME les capture vraiment |
 
@@ -58,10 +59,16 @@ plume text "bonjour virgule ça va point d'interrogation"   # tester la ponctuat
 plume voice-test          # tester la voix
 plume shortcut --auto     # choisir une combinaison réellement capturable
 plume settings            # tous les réglages
+plume gui                 # interface graphique de réglages
 ```
 
-Raccourci installé par défaut : **Super + T** (remplaçable, voir `plume shortcut
---suggestions`).
+L'interface graphique s'ouvre aussi par le menu Applications → **Plume** (ou
+« Réglages de Plume »). Chaque changement y est écrit immédiatement dans
+`~/.config/plume/config.toml`, exactement comme avec `plume settings`, et une
+valeur refusée est annulée à l'écran : rien n'est jamais imposé en silence.
+
+Raccourci installé par défaut : **Super + F9** (remplaçable dans la page Raccourci de
+l'interface graphique ou avec `plume shortcut --set "Super + H"`).
 
 ## Où le texte arrive réellement
 
@@ -105,7 +112,7 @@ Il ne surveille pas la mémoire, le GPU ou le disque : c'est le rôle de
 ## Tests
 
 ```bash
-PYTHONPATH=. python3 -m unittest discover -s tests -v   # 52 tests
+PYTHONPATH=. python3 -m unittest discover -s tests -v   # 58 tests
 ```
 
 Licence GPL-3.0.

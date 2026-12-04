@@ -6,7 +6,7 @@ Name[fr]=Plume
 GenericName=Dictée vocale
 Comment=Dictée vocale locale : la parole devient du texte, dans n'importe quelle fenêtre
 Comment[fr]=Dictée vocale locale : la parole devient du texte, dans n'importe quelle fenêtre
-Exec=gnome-terminal --title=Plume -- bash -lc "@PROJECT_DIR@/bin/plume state; echo; read -n1 -r -p 'Appuyez sur une touche pour fermer…'"
+Exec=@PROJECT_DIR@/bin/plume gui
 Icon=audio-input-microphone
 Terminal=false
 Categories=Utility;Accessibility;
@@ -21,9 +21,9 @@ Name[fr]=Dicter maintenant
 Exec=@PROJECT_DIR@/bin/plume dictate
 
 [Desktop Action settings]
-Name=Réglages de la voix
-Name[fr]=Réglages de la voix
-Exec=gnome-terminal --title=Plume -- bash -lc "@PROJECT_DIR@/bin/plume settings; echo; read -n1 -r -p 'Appuyez sur une touche pour fermer…'"
+Name=Réglages
+Name[fr]=Réglages
+Exec=@PROJECT_DIR@/bin/plume gui
 
 [Desktop Action test]
 Name=Tester la voix
