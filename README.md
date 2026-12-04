@@ -9,6 +9,113 @@ vous parlez  →  Vosk (local)  →  texte  →  écrit dans la fenêtre active
                                         →  lu à voix haute
 ```
 
+## Vous n'êtes pas informaticien ? Commencez ici
+
+**En une phrase :** vous appuyez sur une touche, vous parlez, et votre phrase
+s'écrit toute seule dans le logiciel où vous êtes — puis Plume vous la relit.
+
+### Comment ça s'utilise, concrètement
+
+1. Cliquez dans la zone où vous voulez écrire (un courriel, un document, un
+   terminal, un champ de navigateur).
+2. Appuyez sur **Super + F9** (la touche Windows et F9).
+3. Parlez normalement. Une petite bulle affiche ce qui est compris.
+4. Arrêtez-vous : au bout d'une seconde de silence, Plume **écrit** la phrase et
+   la **prononce**.
+5. Dites « virgule », « point », « point d'interrogation », « nouvelle ligne »
+   pour la ponctuation.
+
+Pour changer la touche, le seuil de silence ou couper la lecture à voix haute :
+`plume gui` (fenêtre de réglages, tout est en français).
+
+### Installer en trois étapes
+
+```bash
+git clone https://github.com/FloDerail/plume && cd plume   # 1. récupérer
+./install.sh --dry-run && ./install.sh                     # 2. installer
+plume state                                               # 3. vérifier
+```
+
+`install.sh` fait tout dans votre dossier personnel, sans mot de passe
+administrateur : le raccourci clavier, l'entrée de menu, la configuration.
+Il reste une seule chose à récupérer vous-même, la **reconnaissance vocale**
+(un modèle français de 50 Mio) :
+
+```bash
+python3 -m venv ~/.local/share/plume/venv
+~/.local/share/plume/venv/bin/pip install vosk
+mkdir -p ~/.local/share/plume/models
+# puis décompresser ici vosk-model-small-fr-0.22 :
+#   https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip
+```
+
+`plume state` dit précisément ce qui manque, sans jamais installer à votre place.
+
+### Vos données restent chez vous
+
+La reconnaissance vocale tourne **sur votre machine** : l'audio n'est envoyé
+nulle part, il n'y a ni compte, ni clé, ni abonnement. Le texte va dans la
+fenêtre active et dans aucune autre.
+
+### Première fois : « Autoriser l'écriture »
+
+Selon le logiciel où vous écrivez, Plume utilise trois moyens différents. Le
+plus propre sur Wayland (et le seul possible en Flatpak) passe par le **portail
+GNOME** : au premier usage, une fenêtre demande l'autorisation. Acceptez une
+fois, elle est mémorisée.
+
+```bash
+plume portal --authorize    # déclencher la demande maintenant
+plume portal                # état de cette autorisation
+```
+
+### Questions fréquentes
+
+**Rien ne s'écrit, mais la bulle affiche bien ma phrase ?**
+Votre phrase est comprise : c'est l'écriture qui est bloquée dans ce logiciel.
+`plume state` indique lequel des trois moyens fonctionne. Dans un navigateur
+Chromium, activez « Global accessibility mode » (`chrome://accessibility`).
+
+**Ça marche dans quoi exactement ?**
+Éditeurs GTK, LibreOffice, navigateurs, terminaux, champs web… la liste détaillée
+est plus bas. Les terminaux passent par l'injection clavier.
+
+**Est-ce que ça consomme ?**
+Rien au repos : Plume ne tourne que pendant la dictée (quelques secondes).
+
+**Faut-il Internet ?**
+Non, jamais. Internet ne sert qu'une fois, pour télécharger le modèle et les
+paquets.
+
+**Est-ce que je peux garder ma touche habituelle ?**
+Oui : `plume shortcut --set "Ctrl+Alt+D"`, ou la page Raccourci de `plume gui`.
+
+**Ça parle ou ça écrit ?**
+Les deux, et les deux se règlent séparément : `plume settings --set
+dictation.speak_transcript=false` pour écrire sans lire.
+
+**Et la surveillance de mon ordinateur ?**
+C'est une autre application, **[Vigie](https://github.com/FloDerail/vigie)**.
+Plume et Vigie s'installent et fonctionnent indépendamment.
+
+### Ce que Plume ne fait pas
+
+- n'envoie aucun audio, aucun texte, aucune statistique ;
+- ne lit pas vos documents, il écrit seulement dans le champ actif ;
+- ne corrige pas la grammaire ni le style : il transcrit fidèlement ;
+- ne ferme rien, ne tue rien, ne modifie aucun réglage système.
+
+### Si quelque chose ne va pas
+
+```bash
+plume state          # micro, moteur, écriture, voix, raccourci
+plume gui            # la fenêtre de réglages et d'état
+plume portal         # l'autorisation d'écriture
+plume dictate        # dicter à la main, pour tester
+```
+
+---
+
 ## Ce que Plume fait
 
 | Fonction | Détail |

@@ -9,6 +9,31 @@ you speak  →  Vosk (local)  →  text  →  typed into the focused window
                                      →  spoken aloud
 ```
 
+## Not a programmer? Start here
+
+**In one sentence:** press a key, speak, and your sentence types itself into
+whatever window you are in — then Plume reads it back to you.
+
+```bash
+git clone https://github.com/FloDerail/plume && cd plume
+./install.sh --dry-run && ./install.sh     # nothing outside your home folder, no admin password
+plume state                                # tells you exactly what is missing
+```
+
+Press **Super + F9**, speak, stop talking: one second of silence ends the
+dictation, the text is written and spoken. Change the key, the silence, or the
+speech in `plume gui`.
+
+Everything runs on your machine: no account, no key, no audio ever uploaded.
+
+**Nothing appears in one application?** The transcript works; typing does not.
+`plume state` shows which of the three writing channels works. On the first use
+GNOME may ask to allow the keyboard portal (`plume portal --authorize`).
+
+Common questions: *Does it need Internet?* No, only once to download the model.
+*Does it use memory when idle?* No, it only runs during a dictation. *Which
+applications?* GTK editors, LibreOffice, browsers, terminals, web fields.
+
 ## Features
 
 | Feature | Detail |
