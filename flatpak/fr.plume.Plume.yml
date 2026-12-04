@@ -1,0 +1,55 @@
+# Manifeste Flatpak de Plume — construction locale avec scripts/build-flatpak.sh
+#
+# Ce que le bac à sable change :
+#   * l'écriture ne peut plus passer par ydotool (/dev/uinput est hors de
+#     portée) : Plume utilise alors le portail XDG RemoteDesktop, et GNOME
+#     demande une autorisation la première fois ;
+#   * les données vivent dans ~/.var/app/fr.plume.Plume/ : y placer le modèle
+#     Vosk (~/.var/app/fr.plume.Plume/data/plume/models/) ;
+#   * la dictée, la voix et les notifications fonctionnent comme d'habitude.
+app-id: fr.plume.Plume
+runtime: org.gnome.Platform
+runtime-version: '46'
+sdk: org.gnome.Sdk
+command: plume
+
+finish-args:
+  # Affichage : Wayland d'abord, X11 en repli (XWayland).
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # Micro et lecture vocale.
+  - --socket=pulseaudio
+  # Notifications de fin de dictée et bulle d'état.
+  - --talk-name=org.freedesktop.Notifications
+  # Écriture AT-SPI dans le champ réellement focalisé.
+  - --talk-name=org.a11y.Bus
+  # Réglages, modèle Vosk, journaux : uniquement les dossiers de Plume.
+  - --filesystem=xdg-config/plume
+  - --filesystem=xdg-data/plume
+  - --filesystem=xdg-state/plume
+  - --filesystem=xdg-cache/plume
+  - --env=PLUME_IN_FLATPAK=1
+
+modules:
+  # Roues Python épinglées, générées par scripts/flatpak_sources.py.
+  - python-sources.yml
+
+  - name: plume
+    buildsystem: simple
+    build-commands:
+      - install -d /app/share/plume
+      - cp -r plume bin share config /app/share/plume/
+      - install -Dm755 flatpak/plume /app/bin/plume
+      - install -Dm644 flatpak/fr.plume.Plume.desktop /app/share/applications/fr.plume.Plume.desktop
+      - install -Dm644 flatpak/fr.plume.Plume.metainfo.xml /app/share/metainfo/fr.plume.Plume.metainfo.xml
+      - install -Dm644 flatpak/fr.plume.Plume.svg /app/share/icons/hicolor/scalable/apps/fr.plume.Plume.svg
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - build-dir
+          - dist
+          - __pycache__

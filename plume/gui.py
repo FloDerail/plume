@@ -419,6 +419,7 @@ class PlumeWindow(Adw.ApplicationWindow):
             ("engine", "Reconnaissance vocale"),
             ("typing", "Écriture AT-SPI"),
             ("keyboard", "Frappes clavier (ydotool)"),
+            ("portal", "Portail XDG (Flatpak, Wayland)"),
             ("voice", "Voix (speech-dispatcher)"),
             ("shortcut", "Raccourci"),
         ):
@@ -426,6 +427,25 @@ class PlumeWindow(Adw.ApplicationWindow):
             self._state_rows[key] = row
             group.add(row)
         page.add(group)
+
+        portal_group = Adw.PreferencesGroup(
+            title="Portail XDG",
+            description=(
+                "Le portail permet d'écrire sans accès à /dev/uinput : indispensable dans un "
+                "Flatpak. GNOME demande l'autorisation une seule fois, puis la mémorise."
+            ),
+        )
+        self._portal_row = Adw.ActionRow(title="Autorisation", subtitle="…")
+        authorize = Gtk.Button(label="Autoriser")
+        authorize.add_css_class("flat")
+        authorize.connect("clicked", self._on_portal_authorize)
+        self._portal_row.add_suffix(authorize)
+        forget = Gtk.Button(label="Oublier")
+        forget.add_css_class("flat")
+        forget.connect("clicked", self._on_portal_forget)
+        self._portal_row.add_suffix(forget)
+        portal_group.add(self._portal_row)
+        page.add(portal_group)
 
         refresh_group = Adw.PreferencesGroup()
         refresh_row = Adw.ActionRow(title="Rafraîchir", subtitle="Relit micro, moteur et permissions")
@@ -459,8 +479,49 @@ class PlumeWindow(Adw.ApplicationWindow):
         rows["shortcut"].set_subtitle(
             f"{pretty(current.binding)}" if current.installed else "aucun raccourci installé"
         )
+        try:
+            from . import portal
+
+            info = portal.describe()
+            ok = info["available"]
+            rows["portal"].set_subtitle(
+                ("oui — " if ok else "non — ")
+                + info["detail"]
+                + (" · autorisation mémorisée" if info["token"] else " · autorisation absente")
+            )
+            if hasattr(self, "_portal_row"):
+                self._portal_row.set_subtitle(
+                    "mémorisée : aucune fenêtre au prochain usage"
+                    if info["token"]
+                    else "aucune : le prochain essai demandera l'autorisation"
+                )
+        except Exception as error:  # noqa: BLE001 - l'état ne doit jamais casser la fenêtre
+            rows["portal"].set_subtitle(f"indisponible — {error}")
         if toast:
             self._toast("État actualisé")
+
+    def _on_portal_authorize(self, _button: Any) -> None:
+        """Demande l'autorisation ; l'écriture est déjà passée dans un thread."""
+        from . import portal
+
+        self._toast("Autorisez le clavier dans la fenêtre du portail…")
+
+        def work() -> None:
+            ok, detail = portal.authorize()
+            GLib.idle_add(finish, ok, detail)
+
+        def finish(ok: bool, detail: str) -> bool:
+            self._refresh_state()
+            self._toast(detail, error=not ok)
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_portal_forget(self, _button: Any) -> None:
+        from . import portal
+
+        self._refresh_state()
+        self._toast("Autorisation oubliée" if portal.forget_token() else "Aucune autorisation à oublier")
 
 
 class PlumeApplication(Adw.Application):

@@ -73,7 +73,9 @@ class Speaker:
     volume: int = -10
     cooldown_seconds: float = 120.0
     max_per_hour: int = 6
-    _last_spoken: float = field(default=0.0)
+    # Jamais parlé : -inf, sinon la temporisation bloquerait la première annonce
+    # tant que la machine est allumée depuis moins longtemps que le délai.
+    _last_spoken: float = field(default=float("-inf"))
     _history: deque[float] = field(default_factory=lambda: deque(maxlen=64))
     _available: bool | None = None
     _failure_count: int = 0

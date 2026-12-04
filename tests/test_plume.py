@@ -702,3 +702,116 @@ class GuiTests(unittest.TestCase):
             self.assertIsInstance(label, str)
             self.assertIsInstance(note, str)
             self.assertIsInstance(free, bool)
+
+
+class PortalTests(unittest.TestCase):
+    """Écriture par le portail XDG : partie pure, jeton, et ordre des canaux."""
+
+    def test_keysym_follows_x11_convention(self) -> None:
+        from plume import portal
+
+        self.assertEqual(portal.keysym("a"), 0x61)
+        self.assertEqual(portal.keysym("é"), 0xE9)
+        self.assertEqual(portal.keysym("œ"), 0x1000153)
+        self.assertEqual(portal.keysym("\n"), 0xFF0D)
+        self.assertEqual(portal.keysym("\t"), 0xFF09)
+
+    def test_keysyms_covers_every_character(self) -> None:
+        from plume import portal
+
+        text = "Bonjour à tous, l'été !"
+        self.assertEqual(len(portal.keysyms(text)), len(text))
+        self.assertEqual(portal.keysyms(text)[:3], [0x42, 0x6F, 0x6E])
+
+    def test_token_round_trip_is_private(self) -> None:
+        from plume import paths, portal
+
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(paths, "config_dir", return_value=Path(folder)):
+                self.assertEqual(portal.read_token(), "")
+                portal.write_token("jeton-de-test")
+                self.assertEqual(portal.read_token(), "jeton-de-test")
+                mode = (Path(folder) / "portal_token").stat().st_mode & 0o777
+                self.assertEqual(mode, 0o600)
+                self.assertTrue(portal.forget_token())
+                self.assertEqual(portal.read_token(), "")
+                self.assertFalse(portal.forget_token())
+
+    def test_empty_token_is_not_written(self) -> None:
+        from plume import paths, portal
+
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(paths, "config_dir", return_value=Path(folder)):
+                portal.write_token("")
+                self.assertFalse((Path(folder) / "portal_token").exists())
+
+    def test_flatpak_detection_drives_app_id(self) -> None:
+        from plume import portal
+
+        self.assertFalse(portal.in_flatpak())
+        with mock.patch("plume.portal.in_flatpak", return_value=True), mock.patch.dict(
+            "os.environ", {"FLATPAK_ID": "fr.plume.Plume"}
+        ):
+            self.assertEqual(portal.app_id(), "fr.plume.Plume")
+        with mock.patch("plume.portal.in_flatpak", return_value=True), mock.patch.dict(
+            "os.environ", {}, clear=True
+        ):
+            self.assertEqual(portal.app_id(), portal.DEFAULT_APP_ID)
+
+    def test_portal_is_tried_only_when_allowed(self) -> None:
+        from plume import delivery
+
+        with mock.patch("plume.portal.in_flatpak", return_value=False):
+            self.assertFalse(delivery.portal_allowed(None))
+            self.assertFalse(delivery.portal_allowed({"dictation.portal_injection": False}))
+            self.assertTrue(delivery.portal_allowed({"dictation.portal_injection": True}))
+        with mock.patch("plume.portal.in_flatpak", return_value=True):
+            self.assertTrue(delivery.portal_allowed(None))
+
+    def test_write_text_uses_portal_before_keyboard(self) -> None:
+        from plume import delivery
+
+        config = {"dictation.portal_injection": True, "dictation.keyboard_injection": True}
+        with mock.patch("plume.typing.insert_text", return_value=(False, "aucun champ")), mock.patch(
+            "plume.typing.active_app", return_value=("Firefox", "Mozilla Firefox")
+        ), mock.patch("plume.typing.is_own_window", return_value=False), mock.patch(
+            "plume.portal.type_text", return_value=(True, "portail (7 caractères)")
+        ) as portal_type, mock.patch("plume.injection.type_text") as keyboard:
+            written, detail = delivery.write_text("Bonjour", config)
+        self.assertTrue(written)
+        self.assertIn("portail", detail)
+        self.assertEqual(portal_type.call_count, 1)
+        self.assertEqual(keyboard.call_count, 0)
+
+    def test_write_text_falls_back_to_keyboard_when_portal_refuses(self) -> None:
+        from plume import delivery
+
+        config = {"dictation.portal_injection": True}
+        with mock.patch("plume.typing.insert_text", return_value=(False, "aucun champ")), mock.patch(
+            "plume.typing.active_app", return_value=("Terminal", "Terminal")
+        ), mock.patch("plume.typing.is_own_window", return_value=False), mock.patch(
+            "plume.portal.type_text", return_value=(False, "autorisation refusée")
+        ), mock.patch(
+            "plume.injection.type_text", return_value=(True, "42 caractères transmis au clavier")
+        ):
+            written, detail = delivery.write_text("Bonjour", config)
+        self.assertTrue(written)
+        self.assertIn("clavier", detail)
+
+    def test_portal_command_is_registered(self) -> None:
+        from plume import cli
+
+        self.assertIn("portal", cli.COMMANDS)
+
+    def test_portal_command_reports_state(self) -> None:
+        from plume import cli
+
+        info = {"available": True, "detail": "portail RemoteDesktop version 2",
+                "token": False, "flatpak": False, "app_id": "fr.plume.Plume"}
+        args = mock.Mock(forget=False, authorize=False, type=None, delay=0.0)
+        with mock.patch("plume.portal.describe", return_value=info), mock.patch("builtins.print") as printer:
+            code = cli.cmd_portal(args)
+        self.assertEqual(code, 0)
+        text = " ".join(str(call.args[0]) for call in printer.call_args_list)
+        self.assertIn("version 2", text)
+        self.assertIn("aucune", text)

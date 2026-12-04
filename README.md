@@ -14,7 +14,7 @@ vous parlez  →  Vosk (local)  →  texte  →  écrit dans la fenêtre active
 | Fonction | Détail |
 |---|---|
 | Dictée | capture micro (`arecord`), transcription **locale** avec Vosk (modèle français), arrêt automatique au silence |
-| Écriture | insertion AT-SPI dans le champ qui a réellement le focus, puis frappes clavier `ydotool` là où AT-SPI ne voit rien (terminaux, Chromium) |
+| Écriture | insertion AT-SPI dans le champ qui a réellement le focus, puis **portail XDG RemoteDesktop** (sans `/dev/uinput`, indispensable en Flatpak), puis frappes clavier `ydotool` là où AT-SPI ne voit rien (terminaux, Chromium) |
 | Accents | la disposition réelle est lue (`xmodmap`), donc `é è ç à ù ê â ë` arrivent correctement en AZERTY |
 | Parole | la transcription est prononcée (speech-dispatcher), avec la langue, le débit et le volume configurés |
 | Ponctuation | les mots prononcés deviennent des signes : « virgule », « point », « point d'interrogation », « nouvelle ligne »… |
@@ -60,6 +60,8 @@ plume voice-test          # tester la voix
 plume shortcut --auto     # choisir une combinaison réellement capturable
 plume settings            # tous les réglages
 plume gui                 # interface graphique de réglages
+plume portal              # état du portail d'écriture XDG
+plume portal --authorize  # demander/mémoriser l'autorisation du portail
 ```
 
 L'interface graphique s'ouvre aussi par le menu Applications → **Plume** (ou
@@ -69,6 +71,45 @@ valeur refusée est annulée à l'écran : rien n'est jamais imposé en silence.
 
 Raccourci installé par défaut : **Super + F9** (remplaçable dans la page Raccourci de
 l'interface graphique ou avec `plume shortcut --set "Super + H"`).
+
+## Écriture par le portail XDG (Flatpak, Wayland)
+
+Trois canaux d'écriture, essayés dans cet ordre :
+
+1. **AT-SPI** — aucun privilège, idéal dans les applications natives et les
+   navigateurs dont le mode accessibilité est actif ;
+2. **portail XDG `RemoteDesktop`** — aucun accès à `/dev/uinput` : GNOME affiche
+   une fenêtre d'autorisation la première fois, puis la mémorise
+   (`~/.config/plume/portal_token`, en 0600). Les caractères sont envoyés par
+   *keysym* X11, donc les accents passent quelle que soit la disposition ;
+3. **ydotool** — vrai clavier virtuel, pour le reste.
+
+```bash
+plume portal                 # disponible ? autorisation mémorisée ?
+plume portal --authorize     # ouvrir la demande d'autorisation
+plume portal --type "test"   # essayer d'écrire, sans dicter
+plume portal --forget        # oublier l'autorisation
+```
+
+Pour l'activer en usage normal : `plume settings --set dictation.portal_injection=true`
+(page « Voix » de l'interface graphique). Dans un Flatpak, il est utilisé
+automatiquement.
+
+## Flatpak (facultatif)
+
+```bash
+sudo apt install flatpak-builder                      # une seule fois
+flatpak install --user flathub org.gnome.Platform//46 org.gnome.Sdk//46
+scripts/build-flatpak.sh --dry-run                    # montre la commande
+scripts/build-flatpak.sh                              # construit et installe
+flatpak run fr.plume.Plume gui
+```
+
+Le manifeste (`flatpak/fr.plume.Plume.yml`) n'ouvre que le micro, l'affichage,
+les notifications, le bus d'accessibilité et les dossiers de Plume. Les roues
+Python et leurs empreintes sont générées par `scripts/flatpak_sources.py` :
+la construction ne télécharge rien. Le modèle Vosk n'est pas embarqué (~50 Mio) :
+placez-le dans `~/.var/app/fr.plume.Plume/data/plume/models/`.
 
 ## Où le texte arrive réellement
 
@@ -102,7 +143,10 @@ l'utilisateur de la session locale.
 - Jamais de contenu de document, d'URL ou de mot de passe journalisé.
 - La dictée n'écrit pas dans un champ de mot de passe de manière silencieuse :
   `ydotool` frappe là où vous avez le focus, comme votre clavier.
-- `dictation.keyboard_injection = false` désactive les frappes clavier.
+- `dictation.keyboard_injection = false` désactive les frappes clavier ;
+- `dictation.portal_injection = true` passe d'abord par le portail XDG
+  (automatique dans un Flatpak) ;
+- `plume portal --forget` oublie une autorisation de portail.
 
 ## Ce que Plume ne fait pas
 
@@ -112,7 +156,7 @@ Il ne surveille pas la mémoire, le GPU ou le disque : c'est le rôle de
 ## Tests
 
 ```bash
-PYTHONPATH=. python3 -m unittest discover -s tests -v   # 58 tests
+PYTHONPATH=. python3 -m unittest discover -s tests -v   # 68 tests
 ```
 
 Licence GPL-3.0.

@@ -204,6 +204,33 @@ def cmd_shortcut(args: argparse.Namespace) -> int:
 
 
 # --- réglages --------------------------------------------------------------
+def cmd_portal(args: argparse.Namespace) -> int:
+    """Portail XDG RemoteDesktop : état, autorisation, oubli, essai d'écriture."""
+    from . import portal
+
+    if args.forget:
+        print("Autorisation oubliée." if portal.forget_token() else "Aucune autorisation enregistrée.")
+        return 0
+    if args.authorize:
+        print("Une fenêtre du portail peut demander l'autorisation du clavier…")
+        ok, detail = portal.authorize()
+        print(detail)
+        return 0 if ok else 1
+    if args.type is not None:
+        if args.delay > 0:
+            print(f"Frappe dans {args.delay} s — cliquez dans la fenêtre cible…")
+            time.sleep(args.delay)
+        typed, detail = portal.type_text(args.type)
+        print(f"Portail : {detail}")
+        return 0 if typed else 1
+    info = portal.describe()
+    print(f"Portail XDG    : {'disponible' if info['available'] else 'indisponible'} — {info['detail']}")
+    print(f"  Autorisation : {'mémorisée' if info['token'] else 'aucune (plume portal --authorize)'}")
+    print(f"  Flatpak      : {'oui' if info['flatpak'] else 'non'}")
+    print(f"  Identifiant  : {info['app_id']}")
+    return 0 if info["available"] else 1
+
+
 def cmd_settings(args: argparse.Namespace) -> int:
     """Affiche ou modifie les réglages de la voix et de la dictée."""
     from . import settings as settings_module
@@ -263,6 +290,13 @@ def cmd_state(args: argparse.Namespace) -> int:
     print(f"  Dictée prête    : {'oui' if state['ready'] else 'non'}")
     print(f"  Écriture AT-SPI : {'oui' if ready else 'non'} — {typing_detail}")
     print(f"  Clavier         : {'oui' if inject_ok else 'non'} — {inject_detail}")
+    from . import portal
+
+    portal_info = portal.describe()
+    print(
+        f"  Portail XDG     : {'oui' if portal_info['available'] else 'non'}"
+        f" — autorisation {'mémorisée' if portal_info['token'] else 'absente (plume portal --authorize)'}"
+    )
     print(f"  Voix            : {'disponible' if speaker.available else 'indisponible'} (langue {speaker.language})")
     print(f"  Dossiers        : {paths.data_dir()}")
     raccourci = shortcuts.state()
@@ -318,6 +352,14 @@ def build_parser() -> argparse.ArgumentParser:
     settings_parser.add_argument("--set", nargs="+", metavar="clé=valeur")
     settings_parser.add_argument("--json", action="store_true")
 
+    portal_parser = subparsers.add_parser(
+        "portal", help="écriture par le portail XDG (Flatpak, Wayland)"
+    )
+    portal_parser.add_argument("--authorize", action="store_true", help="demander et mémoriser l'autorisation")
+    portal_parser.add_argument("--forget", action="store_true", help="oublier l'autorisation")
+    portal_parser.add_argument("--type", metavar="TEXTE", default=None, help="essayer d'écrire ce texte")
+    portal_parser.add_argument("--delay", type=float, default=0.0, help="attendre avant de frapper")
+
     subparsers.add_parser("gui", help="ouvrir l'interface graphique")
     subparsers.add_parser("state", help="état complet de Plume")
     return parser
@@ -333,6 +375,7 @@ COMMANDS = {
     "shortcut": cmd_shortcut,
     "settings": cmd_settings,
     "gui": cmd_gui,
+    "portal": cmd_portal,
     "state": cmd_state,
 }
 

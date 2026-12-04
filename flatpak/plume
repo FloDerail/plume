@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Lanceur utilisé à l'intérieur du bac à sable Flatpak.
+set -euo pipefail
+export PYTHONPATH="/app/share/plume${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -m plume.cli "$@"

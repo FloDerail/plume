@@ -4,9 +4,10 @@ Deux canaux complémentaires, dans cet ordre :
 
 1. **écriture** — AT-SPI d'abord (aucun privilège, fonctionne dans GNOME, les
    éditeurs natifs et, avec l'accessibilité activée, dans les navigateurs),
-   puis injection clavier `ydotool` en repli si l'application n'expose aucun
-   champ. La fenêtre de Plume elle-même est exclue : on n'écrit jamais
-   dans ses propres champs ;
+   puis le portail XDG RemoteDesktop s'il est autorisé (seul moyen dans un
+   bac à sable Flatpak, et le plus sûr sur Wayland), puis injection clavier
+   `ydotool` en repli si l'application n'expose aucun champ. La fenêtre de
+   Plume elle-même est exclue : on n'écrit jamais dans ses propres champs ;
 2. **parole** — la transcription est lue à voix haute si
    ``dictation.speak_transcript`` est actif (par défaut), afin que l'utilisateur
    entende ce qui vient d'être écrit, y compris quand l'application cible ne
@@ -42,6 +43,19 @@ class Delivery:
         return " · ".join(parts)
 
 
+def portal_allowed(config=None) -> bool:
+    """Le portail doit-il être tenté ?
+
+    Deux cas seulement : l'utilisateur l'a demandé (`dictation.portal_injection`),
+    ou Plume tourne dans un bac à sable Flatpak où `ydotool` est hors de portée.
+    """
+    from . import portal
+
+    if config is not None and bool(config.get("dictation.portal_injection", False)):
+        return True
+    return portal.in_flatpak()
+
+
 def write_text(text: str, config=None) -> tuple[bool, str]:
     """Écrit le texte dans le champ actif (AT-SPI, puis injection clavier)."""
     from . import injection
@@ -64,9 +78,19 @@ def write_text(text: str, config=None) -> tuple[bool, str]:
     if config is not None and not bool(config.get("dictation.keyboard_injection", True)):
         return False, "injection clavier désactivée (dictation.keyboard_injection = false)"
 
+    portal_detail = ""
+    if portal_allowed(config):
+        from . import portal
+
+        wrote, portal_detail = portal.type_text(text)
+        if wrote:
+            return True, portal_detail
+
     typed, typed_detail = injection.type_text(text)
     if typed:
         return True, f"clavier ({typed_detail})"
+    if portal_detail:
+        typed_detail = f"{typed_detail} · {portal_detail}"
 
     target, _node = find_target()
     hint = ""

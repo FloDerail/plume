@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>fr.plume.Plume</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Plume</name>
+  <summary>Dictée vocale locale : la parole devient du texte, partout</summary>
+  <description>
+    <p>
+      Plume dicte à voix haute dans n'importe quelle fenêtre : terminaux, navigateurs,
+      éditeurs natifs ou web. La reconnaissance vocale tourne sur la machine (Vosk),
+      sans réseau ni compte : rien ne sort de l'ordinateur.
+    </p>
+    <p>
+      La phrase est écrite dans le champ réellement focalisé, puis prononcée si vous le
+      souhaitez, avec la ponctuation dictée (« virgule », « point d'interrogation »).
+      Une bulle discrète affiche la transcription en direct.
+    </p>
+    <p>
+      Version Flatpak : l'écriture passe par le portail XDG RemoteDesktop, donc avec
+      l'accord explicite de GNOME la première fois, et sans accès à /dev/uinput.
+    </p>
+  </description>
+  <launchable type="desktop-id">fr.plume.Plume.desktop</launchable>
+  <url type="homepage">https://github.com/FloDerail/plume</url>
+  <url type="bugtracker">https://github.com/FloDerail/plume/issues</url>
+  <developer id="fr.plume">
+    <name>Florian Dérail</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2025-12-04">
+      <description>
+        <p>Première version : dictée locale, écriture AT-SPI et portail, voix, bulle, interface graphique.</p>
+      </description>
+    </release>
+  </releases>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+</component>

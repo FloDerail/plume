@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Plume
+Name[fr]=Plume
+GenericName=Dictée vocale
+Comment=Dictée vocale locale : la parole devient du texte, dans n'importe quelle fenêtre
+Comment[fr]=Dictée vocale locale : la parole devient du texte, dans n'importe quelle fenêtre
+Exec=plume gui
+Icon=fr.plume.Plume
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictée;voix;parole;transcription;accessibilité;plume;
+StartupNotify=true
+X-GNOME-UsesNotifications=true
+Actions=dictate;portal;
+
+[Desktop Action dictate]
+Name=Dicter maintenant
+Name[fr]=Dicter maintenant
+Exec=plume dictate
+
+[Desktop Action portal]
+Name=Autoriser le portail d'écriture
+Name[fr]=Autoriser le portail d'écriture
+Exec=plume portal --authorize

@@ -250,6 +250,17 @@ SETTINGS: tuple[Setting, ...] = (
         help="Utilise ydotool pour écrire là où AT-SPI ne voit aucun champ (terminal, Opera/Chrome sans accessibilité).",
     ),
     Setting(
+        key="dictation.portal_injection",
+        label="Écriture par le portail XDG (Flatpak, Wayland)",
+        kind=BOOL,
+        default=False,
+        group="voice",
+        help=(
+            "Passe par org.freedesktop.portal.RemoteDesktop au lieu de ydotool : "
+            "aucun accès à /dev/uinput, mais GNOME demande une autorisation la première fois."
+        ),
+    ),
+    Setting(
         key="dictation.punctuate",
         label="Majuscule initiale et point final",
         kind=BOOL,
