@@ -84,7 +84,7 @@ class Speaker:
     @property
     def available(self) -> bool:
         if self._available is None:
-            self._available = which("spd-say") is not None
+            self._available = which("spd-say") is not None or needs_host()
         return self._available
 
     @property
@@ -115,8 +115,7 @@ class Speaker:
             return False
 
         result = run(
-            [
-                "spd-say",
+            spd_command(
                 "--language",
                 self.language,
                 "--rate",
@@ -124,7 +123,7 @@ class Speaker:
                 "--volume",
                 str(self.volume),
                 text,
-            ],
+            ),
             timeout=6.0,
         )
         if result.returncode != 0:
@@ -174,6 +173,23 @@ class Speaker:
 MAX_DICTATION_CHARS = 280
 
 
+def needs_host() -> bool:
+    """Le bac à sable Flatpak n'embarque pas speech-dispatcher : passer par l'hôte.
+
+    `flatpak-spawn --host` exécute la commande sur la machine, hors bac à sable :
+    la voix reste celle de l'utilisateur, avec sa langue et sa configuration.
+    """
+    from .. import portal
+
+    return portal.in_flatpak() and which("spd-say") is None and which("flatpak-spawn") is not None
+
+
+def spd_command(*arguments: str) -> list[str]:
+    """`spd-say` directement, ou via l'hôte dans un Flatpak sans speech-dispatcher."""
+    command = ["spd-say", *arguments]
+    return ["flatpak-spawn", "--host", *command] if needs_host() else command
+
+
 def speak_text(text: str, config=None, max_chars: int = MAX_DICTATION_CHARS) -> tuple[bool, str]:
     """Prononce immédiatement un texte libre (dictée), hors quota d'alertes.
 
@@ -199,13 +215,12 @@ def speak_text(text: str, config=None, max_chars: int = MAX_DICTATION_CHARS) -> 
         return False, "spd-say absent (speech-dispatcher)"
 
     result = run(
-        [
-            "spd-say",
+        spd_command(
             "--language", speaker.language,
             "--rate", str(speaker.rate),
             "--volume", str(speaker.volume),
             spoken,
-        ],
+        ),
         timeout=10.0,
     )
     if result.returncode != 0:

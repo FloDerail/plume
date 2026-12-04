@@ -98,27 +98,32 @@ def resolve(names: dict[str, str | None], python: str = "3.11") -> tuple[list[di
     return wheels, problems
 
 
-def render(wheels: list[dict]) -> str:
+def render(wheels: list[dict], python: str = "3.11") -> str:
+    # Un module inclus doit être un mapping, pas une liste : flatpak-builder
+    # attend ici la définition d'un module unique.
     lines = [
         "# Généré par scripts/flatpak_sources.py — ne pas éditer à la main.",
         "# Roues Python épinglées pour la construction Flatpak (aucun réseau au build).",
-        "- name: python-deps",
-        "  buildsystem: simple",
-        "  build-commands:",
-        "    - pip3 install --no-index --no-build-isolation --prefix=/app *.whl",
-        '    - for f in *.tar.gz; do test -e "$f" && '
-        "pip3 install --no-index --no-build-isolation --prefix=/app \"$f\"; done || true",
-        "  sources:",
+        f"# Interpréteur visé : CPython {python} (celui du SDK GNOME).",
+        "name: python-deps",
+        "buildsystem: simple",
+        "build-commands:",
+        # Les dépendances sont toutes listées ici : --no-deps évite que pip
+        # cherche un index inexistant pendant la construction.
+        '  - for f in *.tar.gz; do test -e "$f" && '
+        "pip3 install --no-index --no-build-isolation --no-deps --prefix=/app \"$f\"; done || true",
+        "  - pip3 install --no-index --no-build-isolation --no-deps --prefix=/app *.whl",
+        "sources:",
     ]
     for item in sorted(wheels, key=lambda wheel: wheel["name"]):
         filename = item["wheel"]["filename"]
         lines.extend(
             [
-                f"    # {item['name']} {item['version']}",
-                "    - type: file",
-                f"      url: {item['wheel']['url']}",
-                f"      sha256: {item['wheel']['digests']['sha256']}",
-                f"      dest-filename: {filename}",
+                f"  # {item['name']} {item['version']}",
+                "  - type: file",
+                f"    url: {item['wheel']['url']}",
+                f"    sha256: {item['wheel']['digests']['sha256']}",
+                f"    dest-filename: {filename}",
             ]
         )
     return "\n".join(lines) + "\n"
@@ -133,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     wheels, problems = resolve({**REQUIREMENTS, **EXTRA}, args.python)
     for problem in problems:
         print(f"  ! {problem}", file=sys.stderr)
-    content = render(wheels)
+    content = render(wheels, args.python)
     if args.check:
         print(content)
         return 0 if not problems else 1

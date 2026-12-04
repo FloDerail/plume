@@ -112,10 +112,16 @@ once, it is remembered.
 
 ```bash
 sudo apt install flatpak-builder
-flatpak install --user flathub org.gnome.Platform//46 org.gnome.Sdk//46
+flatpak install --user flathub org.gnome.Platform//51 org.gnome.Sdk//51
 scripts/build-flatpak.sh
 flatpak run fr.plume.Plume gui
 ```
+
+Three things differ in the sandbox, and the package handles them itself: typing
+goes through the **GNOME portal** (allow it once with `flatpak run fr.plume.Plume
+portal --authorize`), the **speech model** must live in
+`~/.var/app/fr.plume.Plume/data/plume/models/`, and **speech output** uses your
+machine's speech-dispatcher through `flatpak-spawn --host`.
 
 ## Usage
 

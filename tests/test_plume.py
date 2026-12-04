@@ -815,3 +815,43 @@ class PortalTests(unittest.TestCase):
         text = " ".join(str(call.args[0]) for call in printer.call_args_list)
         self.assertIn("version 2", text)
         self.assertIn("aucune", text)
+
+
+class FlatpakTests(unittest.TestCase):
+    """Ce que le bac à sable change : AT-SPI fermé, portail obligatoire, voix via l'hôte."""
+
+    def test_accessibility_trusts_the_bus_first(self) -> None:
+        from plume import typing
+
+        with mock.patch.dict("os.environ", {"AT_SPI_BUS_ADDRESS": "unix:path=/run/flatpak/at-spi-bus"}):
+            self.assertTrue(typing.accessibility_active())
+
+    def test_atspi_is_skipped_in_flatpak(self) -> None:
+        from plume import typing
+
+        with mock.patch("plume.portal.in_flatpak", return_value=True):
+            ok, detail = typing.insert_text("Bonjour")
+            self.assertFalse(ok)
+            self.assertIn("Flatpak", detail)
+            ready, reason = typing.environment_ok()
+            self.assertFalse(ready)
+            self.assertIn("portail", reason)
+
+    def test_speech_falls_back_to_the_host(self) -> None:
+        from plume.notifications import voice
+
+        with mock.patch("plume.portal.in_flatpak", return_value=True), mock.patch.object(
+            voice, "which", side_effect=lambda name: None if name == "spd-say" else "/usr/bin/" + name
+        ):
+            self.assertTrue(voice.needs_host())
+            self.assertEqual(voice.spd_command("--language", "fr", "bonjour")[:3],
+                             ["flatpak-spawn", "--host", "spd-say"])
+
+    def test_speech_stays_local_outside_flatpak(self) -> None:
+        from plume.notifications import voice
+
+        with mock.patch("plume.portal.in_flatpak", return_value=False), mock.patch.object(
+            voice, "which", return_value="/usr/bin/spd-say"
+        ):
+            self.assertFalse(voice.needs_host())
+            self.assertEqual(voice.spd_command("bonjour")[0], "spd-say")

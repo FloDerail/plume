@@ -9,7 +9,7 @@
 #   * la dictée, la voix et les notifications fonctionnent comme d'habitude.
 app-id: fr.plume.Plume
 runtime: org.gnome.Platform
-runtime-version: '46'
+runtime-version: '51'
 sdk: org.gnome.Sdk
 command: plume
 
@@ -25,10 +25,15 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   # Écriture AT-SPI dans le champ réellement focalisé.
   - --talk-name=org.a11y.Bus
+  # Le runtime n'embarque pas speech-dispatcher : la lecture à voix haute
+  # appelle celui de la machine via `flatpak-spawn --host` (aucune autre
+  # commande hôte n'est utilisée).
+  - --talk-name=org.freedesktop.Flatpak
   # Réglages, modèle Vosk, journaux : uniquement les dossiers de Plume.
+  # Réglages, modèle Vosk, cache : les dossiers privés de l'application.
+  # (l'état XDG vit déjà dans le bac à sable, aucune permission à demander)
   - --filesystem=xdg-config/plume
   - --filesystem=xdg-data/plume
-  - --filesystem=xdg-state/plume
   - --filesystem=xdg-cache/plume
   - --env=PLUME_IN_FLATPAK=1
 

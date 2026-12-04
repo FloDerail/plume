@@ -9,7 +9,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$PROJECT_DIR/flatpak/fr.plume.Plume.yml"
 BUILD_DIR="$PROJECT_DIR/build-dir"
-RUNTIME_VERSION="46"
+RUNTIME_VERSION="51"
 
 DRY_RUN=0
 for arg in "$@"; do
@@ -23,7 +23,7 @@ Construit le paquet Flatpak de Plume et l'installe pour l'utilisateur courant.
 
 Prérequis (à installer une fois, avec votre accord) :
   sudo apt install flatpak-builder
-  flatpak install --user flathub org.gnome.Platform//46 org.gnome.Sdk//46
+  flatpak install --user flathub org.gnome.Platform//51 org.gnome.Sdk//51
 
 Le modèle Vosk n'est pas inclus dans le paquet (~50 Mio) : après installation,
 copiez-le dans le dossier indiqué par « flatpak run fr.plume.Plume state ».
@@ -56,9 +56,17 @@ if [[ $missing -ne 0 && $DRY_RUN -eq 0 ]]; then
   exit 1
 fi
 
-# Les roues Python et leurs empreintes doivent être à jour.
+# Les roues Python et leurs empreintes doivent être à jour. La version de
+# Python est celle du SDK, pas celle de la machine : c'est elle qui décide de
+# l'ABI des roues compilées.
+SDK_PYTHON="$(flatpak run --command=python3 "org.gnome.Sdk//${RUNTIME_VERSION}" -V 2>/dev/null | sed 's/^Python //' | cut -d. -f1,2)"
+if [[ -z "$SDK_PYTHON" ]]; then
+  say "impossible de lire la version de Python du SDK GNOME ${RUNTIME_VERSION}"
+  exit 1
+fi
+say "Python du SDK : ${SDK_PYTHON}"
 if [[ $DRY_RUN -eq 0 ]]; then
-  python3 "$PROJECT_DIR/scripts/flatpak_sources.py"
+  python3 "$PROJECT_DIR/scripts/flatpak_sources.py" --python "$SDK_PYTHON"
 fi
 
 COMMAND=(flatpak-builder --user --install --force-clean --repo="$PROJECT_DIR/flatpak-repo" "$BUILD_DIR" "$MANIFEST")

@@ -47,16 +47,26 @@ class TypingTarget:
 
 
 def accessibility_active() -> bool:
-    """L'accessibilité est-elle activée dans GNOME ?"""
+    """L'accessibilité est-elle activée ?
+
+    `gsettings` ne suffit pas : dans un bac à sable Flatpak, le schéma répond sa
+    valeur par défaut (« false ») car dconf de l'utilisateur n'est pas lisible.
+    On regarde donc d'abord le bus d'accessibilité : GNOME ne le monte que si
+    l'utilisateur a réellement activé l'accessibilité.
+    """
+    if os.environ.get("AT_SPI_BUS_ADDRESS"):
+        return True
     try:
         from .util import run
 
         result = run(
             ["gsettings", "get", "org.gnome.desktop.interface", "toolkit-accessibility"], timeout=5
         )
-        return result.returncode == 0 and "true" in (result.stdout or "").lower()
-    except Exception:  # noqa: BLE001
+        if result.returncode == 0:
+            return "true" in (result.stdout or "").lower()
+    except Exception:  # noqa: BLE001 - gsettings absent
         return False
+    return False
 
 
 def _state(node: Atspi.Accessible) -> Atspi.StateSet | None:
@@ -246,6 +256,8 @@ def insert_text(text: str) -> tuple[bool, str]:
     """Insère le texte dans le champ actif. Renvoie (succès, message)."""
     if not text.strip():
         return False, "texte vide"
+    if _flatpak():
+        return False, "bac à sable Flatpak : écriture AT-SPI indisponible"
     target, node = find_target()
     if not target.found or node is None:
         return False, target.detail or "aucun champ actif"
@@ -282,8 +294,22 @@ def chromium_without_accessibility(app_name: str) -> bool:
     return any(brand in app_name.lower() for brand in ("chrome", "chromium", "opera", "brave", "vivaldi"))
 
 
+def _flatpak() -> bool:
+    """Sommes-nous dans un bac à sable Flatpak ?
+
+    Le bus d'accessibilité y est restreint à l'application elle-même : AT-SPI ne
+    peut donc pas écrire dans les champs des autres fenêtres. L'écriture passe
+    alors par le portail XDG, avec l'accord de l'utilisateur.
+    """
+    from . import portal
+
+    return portal.in_flatpak()
+
+
 def environment_ok() -> tuple[bool, str]:
     """Vérifie rapidement que l'écriture directe est possible."""
+    if _flatpak():
+        return False, "bac à sable Flatpak : l'écriture passe par le portail (plume portal --authorize)"
     if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not os.environ.get("WAYLAND_DISPLAY"):
         return False, "session graphique non détectée"
     if not accessibility_active():

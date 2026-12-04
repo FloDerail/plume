@@ -117,10 +117,20 @@ Au premier usage, GNOME peut demander l'autorisation d'écrire au clavier
 
 ```bash
 sudo apt install flatpak-builder
-flatpak install --user flathub org.gnome.Platform//46 org.gnome.Sdk//46
+flatpak install --user flathub org.gnome.Platform//51 org.gnome.Sdk//51
 scripts/build-flatpak.sh
 flatpak run fr.plume.Plume gui
 ```
+
+Trois choses changent dans le bac à sable, et le paquet les gère seul :
+
+1. **l'écriture passe par le portail GNOME** — l'accessibilité y est fermée aux
+   autres applications : autorisez une fois avec `flatpak run fr.plume.Plume
+   portal --authorize` ;
+2. **le modèle de reconnaissance vocale** doit être placé dans le dossier privé
+   de l'application : `~/.var/app/fr.plume.Plume/data/plume/models/` ;
+3. **la lecture à voix haute** utilise speech-dispatcher de votre machine, via
+   `flatpak-spawn --host` (le runtime ne l'embarque pas).
 
 ## Utilisation
 
