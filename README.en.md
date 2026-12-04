@@ -24,7 +24,7 @@ you speak  →  Vosk (local)  →  text  →  typed into the focused window
 ## Install
 
 ```bash
-git clone <your-repo> plume && cd plume
+git clone https://github.com/FloDerail/plume && cd plume
 ./install.sh --dry-run   # show every change first
 ./install.sh             # user-level install, no root
 ```
@@ -55,6 +55,6 @@ Default shortcut: **Super + T**.
 
 Local transcription only. Text goes to the focused window and nowhere else.
 Nothing about documents, URLs or passwords is ever logged. Plume does not
-monitor RAM, GPU or disk: that is [Vigie](../vigie)'s job.
+monitor RAM, GPU or disk: that is [Vigie](https://github.com/FloDerail/vigie)'s job.
 
 License GPL-3.0.

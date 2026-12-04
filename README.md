@@ -25,7 +25,7 @@ vous parlez  →  Vosk (local)  →  texte  →  écrit dans la fenêtre active
 ## Installation
 
 ```bash
-git clone <votre-dépôt> plume && cd plume
+git clone https://github.com/FloDerail/plume && cd plume
 ./install.sh              # installe dans le répertoire personnel, sans root
 ./install.sh --dry-run    # montre chaque action avant de la faire
 ```
@@ -100,7 +100,7 @@ l'utilisateur de la session locale.
 ## Ce que Plume ne fait pas
 
 Il ne surveille pas la mémoire, le GPU ou le disque : c'est le rôle de
-[Vigie](../vigie), avec lequel il vit très bien. Les deux sont indépendants.
+[Vigie](https://github.com/FloDerail/vigie), avec lequel il vit très bien. Les deux sont indépendants.
 
 ## Tests
 
