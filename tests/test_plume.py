@@ -1,0 +1,651 @@
+"""Tests de Plume : dictée locale, écriture et parole.
+
+Aucun privilège, aucun réseau, aucun micro : tout est simulé sauf la lecture de
+la disposition clavier, qui est réelle quand X est disponible.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import wave
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from plume import paths  # noqa: E402
+from plume.config import FALLBACK, Config, _deep_merge, load_config  # noqa: E402
+
+
+class OverlayBubbleTests(unittest.TestCase):
+    """Bulle flottante XWayland : visible même quand les notifications sont muettes."""
+
+    def test_overlay_is_used_when_available(self) -> None:
+        from plume.hud import Hud, OverlayBubble
+
+        process = mock.Mock()
+        process.poll.return_value = None
+        process.stdin = mock.Mock()
+        with mock.patch("plume.hud.overlay_supported", return_value=True), mock.patch(
+            "plume.hud.subprocess.Popen", return_value=process
+        ) as popen:
+            bubble = Hud(overlay=True).show("🎤 Dictée", "Parlez", timeout_ms=4000)
+        self.assertIsInstance(bubble, OverlayBubble)
+        command = popen.call_args[0][0]
+        self.assertIn("plume.bubble_overlay", command)
+        self.assertEqual(popen.call_args[1]["env"]["GDK_BACKEND"], "x11")
+        payload = process.stdin.write.call_args[0][0]
+        self.assertIn("Dictée", payload)
+        self.assertIn("4000", payload)
+
+    def test_overlay_failure_falls_back_to_notification(self) -> None:
+        from plume.hud import Bubble, Hud
+
+        with mock.patch("plume.hud.overlay_supported", return_value=True), mock.patch(
+            "plume.hud.subprocess.Popen", side_effect=OSError("absent")
+        ), mock.patch("plume.hud.run", return_value=mock.Mock(returncode=0, stdout="11", stderr="")):
+            bubble = Hud(overlay=True).show("t", "c")
+        self.assertIsInstance(bubble, Bubble)
+        self.assertEqual(bubble.identifier, 11)
+
+    def test_describe_explains_invisible_notifications(self) -> None:
+        from plume import hud
+
+        with mock.patch.object(hud, "overlay_supported", return_value=False), mock.patch.object(
+            hud, "banners_enabled", return_value=False
+        ), mock.patch.object(hud.shutil, "which", return_value="/usr/bin/notify-send"):
+            state = hud.describe(None)
+        self.assertIn("invisible", str(state["mode"]))
+
+    def test_describe_prefers_overlay(self) -> None:
+        from plume import hud
+
+        with mock.patch.object(hud, "overlay_supported", return_value=True):
+            state = hud.describe(None)
+        self.assertIn("fenêtre flottante", str(state["mode"]))
+
+
+class HudTests(unittest.TestCase):
+    """Bulle d'état : notification remplaçable, jamais bloquante."""
+
+    def test_show_returns_identifier(self) -> None:
+        from plume.hud import Hud
+
+        with mock.patch.object(Hud, "_available", True), mock.patch(
+            "plume.hud.run", return_value=mock.Mock(returncode=0, stdout="42\n", stderr="")
+        ) as runner:
+            bubble = Hud().show("🎤 Dictée", "Parlez", timeout_ms=5000)
+        self.assertEqual(bubble.identifier, 42)
+        self.assertTrue(bubble.visible)
+        command = runner.call_args[0][0]
+        self.assertIn("--print-id", command)
+        self.assertIn("--transient", command)
+        self.assertIn("5000", command)
+
+    def test_update_replaces_same_notification(self) -> None:
+        from plume.hud import Hud
+
+        with mock.patch.object(Hud, "_available", True), mock.patch(
+            "plume.hud.run", return_value=mock.Mock(returncode=0, stdout="7", stderr="")
+        ) as runner:
+            hud = Hud()
+            bubble = hud.show("t", "corps")
+            bubble.update("nouveau corps")
+        command = runner.call_args[0][0]
+        self.assertIn("--replace-id", command)
+        self.assertIn("7", command)
+
+    def test_close_uses_gdbus(self) -> None:
+        from plume.hud import Hud
+
+        with mock.patch.object(Hud, "_available", True), mock.patch(
+            "plume.hud.run", return_value=mock.Mock(returncode=0, stdout="9", stderr="")
+        ) as runner:
+            bubble = Hud().show("t", "c")
+            bubble.close()
+        last = runner.call_args[0][0]
+        self.assertTrue(any("CloseNotification" in part for part in last))
+        self.assertEqual(last[-1], "9")
+        self.assertIsNone(bubble.identifier)
+
+    def test_disabled_hud_does_nothing(self) -> None:
+        from plume.hud import Hud
+
+        with mock.patch("plume.hud.run") as runner:
+            bubble = Hud(enabled=False).show("t", "c")
+            self.assertFalse(bubble.update("x"))
+            self.assertFalse(bubble.close())
+        runner.assert_not_called()
+
+    def test_invalid_identifier_is_ignored(self) -> None:
+        from plume.hud import Hud
+
+        with mock.patch.object(Hud, "_available", True), mock.patch(
+            "plume.hud.run", return_value=mock.Mock(returncode=0, stdout="pas un nombre", stderr="")
+        ):
+            bubble = Hud().show("t", "c")
+        self.assertIsNone(bubble.identifier)
+        self.assertFalse(bubble.visible)
+
+    def test_build_hud_reads_configuration(self) -> None:
+        from plume.hud import build_hud
+
+        config = Config(data=_deep_merge(FALLBACK, {"dictation": {"bubble": False}}))
+        self.assertFalse(build_hud(config).enabled)
+        config.set("dictation.bubble", True)
+        self.assertTrue(build_hud(config).enabled)
+
+
+class TypingTests(unittest.TestCase):
+    """Écriture dans le champ actif : ciblage strict, aucun repli hasardeux."""
+
+    class _FakeState:
+        def __init__(self, focused: bool) -> None:
+            self.focused = focused
+
+        def contains(self, _state) -> bool:
+            return self.focused
+
+    class _FakeNode:
+        def __init__(self, editable: bool, focused: bool, role: str = "text") -> None:
+            self._editable = editable
+            self._state = TypingTests._FakeState(focused)
+            self._role = role
+            self.inserted: list[str] = []
+
+        def get_editable_text_iface(self):
+            return self if self._editable else None
+
+        def get_state_set(self):
+            return self._state
+
+        def get_role_name(self):
+            return self._role
+
+        def get_name(self):
+            return self._role
+
+        def get_child_count(self):
+            return 0
+
+        def get_child_at_index(self, _index):
+            return None
+
+        def get_text_iface(self):
+            return None
+
+        def insert_text(self, _position, text, _length):
+            self.inserted.append(text)
+            return True
+
+    def test_disabled_accessibility_refuses(self) -> None:
+        from plume import typing
+
+        with mock.patch.object(typing, "accessibility_active", return_value=False):
+            target, node = typing.find_target()
+        self.assertFalse(target.found)
+        self.assertIsNone(node)
+        self.assertIn("accessibilité", target.detail)
+
+    def test_plume_window_is_refused(self) -> None:
+        from plume import typing
+
+        frame = self._FakeNode(editable=True, focused=True)
+        with mock.patch.object(typing, "accessibility_active", return_value=True), mock.patch.object(
+            typing, "_active_frame", return_value=(frame, "Plume", "Plume")
+        ):
+            target, node = typing.find_target()
+        self.assertFalse(target.found)
+        self.assertIn("refusée", target.detail)
+
+    def test_field_without_focus_is_ignored(self) -> None:
+        from plume import typing
+
+        frame = self._FakeNode(editable=True, focused=False)
+        with mock.patch.object(typing, "accessibility_active", return_value=True), mock.patch.object(
+            typing, "_active_frame", return_value=(frame, "Editeur", "document")
+        ):
+            target, node = typing.find_target()
+        self.assertFalse(target.found)
+        self.assertIn("focus", target.detail)
+
+    def test_focused_field_receives_text(self) -> None:
+        from plume import typing
+
+        frame = self._FakeNode(editable=True, focused=True)
+        with mock.patch.object(typing, "accessibility_active", return_value=True), mock.patch.object(
+            typing, "_active_frame", return_value=(frame, "Editeur", "document")
+        ):
+            target, node = typing.find_target()
+            self.assertTrue(target.found, target.detail)
+            ok, detail = typing.insert_text("Bonjour")
+        self.assertTrue(ok, detail)
+        self.assertEqual(frame.inserted, ["Bonjour"])
+
+    def test_empty_text_is_refused(self) -> None:
+        from plume import typing
+
+        ok, detail = typing.insert_text("   ")
+        self.assertFalse(ok)
+        self.assertIn("vide", detail)
+
+
+class TranscriptTests(unittest.TestCase):
+    def test_capitalise_et_point_final(self) -> None:
+        from plume.dictation import clean_transcript
+
+        self.assertEqual(clean_transcript("  bonjour   le monde "), "Bonjour le monde.")
+        self.assertEqual(clean_transcript("déjà ponctué."), "Déjà ponctué.")
+
+    def test_ponctuation_dictee_devient_des_signes(self) -> None:
+        from plume.dictation import clean_transcript
+
+        self.assertEqual(
+            clean_transcript("bonjour virgule comment vas-tu point d interrogation"),
+            "Bonjour, comment vas-tu\u00a0?",
+        )
+        self.assertEqual(clean_transcript("c'est fini point"), "C'est fini.")
+        self.assertEqual(
+            clean_transcript("attention deux points danger"), "Attention\u00a0: danger."
+        )
+
+    def test_ponctuation_dictee_epargne_les_expressions(self) -> None:
+        from plume.dictation import clean_transcript
+
+        self.assertEqual(clean_transcript("c'est un point de vue"), "C'est un point de vue.")
+        self.assertEqual(clean_transcript("il reste un point à voir"), "Il reste un point à voir.")
+
+    def test_ponctuation_dictee_desactivable(self) -> None:
+        from plume.dictation import clean_transcript
+
+        self.assertEqual(
+            clean_transcript("bonjour virgule", spoken_punctuation=False), "Bonjour virgule."
+        )
+
+    def test_ponctuation_desactivable(self) -> None:
+        from plume.dictation import clean_transcript
+
+        self.assertEqual(clean_transcript("bonjour", punctuate=False), "bonjour")
+        self.assertEqual(clean_transcript("   "), "")
+
+
+class VoiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from plume.notifications.voice import Speaker
+
+        # Aucun fichier d'état réel ne doit influencer les tests.
+        state = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state, ignore_errors=True)
+        for name, target in (("voice_flag_enabled", "VOICE_ENABLED"), ("voice_flag_disabled", "VOICE_DISABLED")):
+            patcher = mock.patch(f"plume.notifications.voice.{name}", return_value=state / target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.speaker = Speaker(enabled=True, min_severity="critical", cooldown_seconds=0.0)
+        self.speaker._available = True
+
+    def test_disabled_speaker_never_calls_spd_say(self) -> None:
+        self.speaker.enabled = False
+        with mock.patch("plume.notifications.voice.run", return_value=mock.Mock(returncode=0)) as runner:
+            self.assertFalse(self.speaker.announce("Alerte critique", "critical"))
+            runner.assert_not_called()
+
+    def test_severity_threshold_is_respected(self) -> None:
+        with mock.patch("plume.notifications.voice.run", return_value=mock.Mock(returncode=0)) as runner:
+            self.assertFalse(self.speaker.announce("Simple avertissement", "warning"))
+            runner.assert_not_called()
+            self.assertTrue(self.speaker.announce("Mémoire critique", "critical"))
+            runner.assert_called_once()
+
+    def test_cooldown_prevents_repetition(self) -> None:
+        self.speaker.cooldown_seconds = 600.0
+        with mock.patch("plume.notifications.voice.run", return_value=mock.Mock(returncode=0)):
+            self.assertTrue(self.speaker.announce("Mémoire critique", "critical"))
+            self.assertFalse(self.speaker.announce("Mémoire critique encore", "critical"))
+
+    def test_hourly_quota(self) -> None:
+        self.speaker.max_per_hour = 2
+        with mock.patch("plume.notifications.voice.run", return_value=mock.Mock(returncode=0)):
+            self.assertTrue(self.speaker.announce("A", "critical"))
+            self.speaker._last_spoken = 0.0
+            self.assertTrue(self.speaker.announce("B", "critical"))
+            self.speaker._last_spoken = 0.0
+            self.assertFalse(self.speaker.announce("C", "critical"))
+
+    def test_sanitisation_removes_sensitive_and_unpronounceable_parts(self) -> None:
+        text = "Voir https://exemple.fr/login et /home/florian/secret — moi@exemple.fr ⛔ 96 % de 1500 Mio"
+        cleaned = self.speaker.sanitize(text)
+        self.assertNotIn("http", cleaned)
+        self.assertNotIn("florian", cleaned)
+        self.assertNotIn("moi@exemple.fr", cleaned)
+        self.assertNotIn("⛔", cleaned)
+        self.assertIn("pour cent", cleaned)
+        self.assertIn("mégaoctets", cleaned)
+
+    def test_compose_is_short_and_pronounceable(self) -> None:
+        long_message = "Mémoire critique. " + "Détail inutile. " * 40
+        text = self.speaker.compose(long_message, title="Mémoire sous tension")
+        self.assertLessEqual(len(text), 200)
+        self.assertTrue(text.startswith("Mémoire sous tension"))
+        self.assertTrue(text.endswith("."))
+
+    def test_flags_override_configuration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            enabled_flag = state / "VOICE_ENABLED"
+            disabled_flag = state / "VOICE_DISABLED"
+            with mock.patch("plume.notifications.voice.voice_flag_enabled", return_value=enabled_flag), mock.patch(
+                "plume.notifications.voice.voice_flag_disabled", return_value=disabled_flag
+            ):
+                self.speaker.enabled = False
+                self.assertFalse(self.speaker.active)
+                enabled_flag.write_text("on", encoding="utf-8")
+                self.assertTrue(self.speaker.active)
+                disabled_flag.write_text("off", encoding="utf-8")
+                self.assertFalse(self.speaker.active, "la coupure doit être prioritaire")
+
+    def test_speaker_reads_configuration(self) -> None:
+        from plume.notifications import build_speaker
+
+        config = Config(data=_deep_merge(FALLBACK, {"voice": {"enabled": True, "min_severity": "warning"}}))
+        speaker = build_speaker(config)
+        self.assertTrue(speaker.enabled)
+        self.assertEqual(speaker.min_severity, "warning")
+
+
+class KeymapTests(unittest.TestCase):
+    """Disposition réelle traduite pour `ydotool type` (table américaine)."""
+
+    def setUp(self) -> None:
+        from plume import keymap
+
+        self.keymap = keymap
+        self.layout = keymap.Layout(
+            chars={
+                "a": (16, 0),   # touche « q » américaine
+                "b": (48, 0),
+                "é": (3, 0),    # touche « 2 » américaine
+                "A": (16, 1),   # Maj + « q »
+                "?": (50, 1),   # Maj + « m » sur un clavier français
+                "€": (18, 4),   # AltGr : hors de portée de `ydotool type`
+                "B": (48, 1),
+                " ": (57, 0),
+                ".": (52, 0),
+            },
+            dead={"dead_circumflex": (26, 0)},
+            source="test",
+        )
+
+    def test_letter_maps_through_american_table(self) -> None:
+        self.assertEqual(self.keymap._token("a", self.layout), "q")
+        self.assertEqual(self.keymap._token("b", self.layout), "b")
+
+    def test_accent_maps_to_its_american_key(self) -> None:
+        self.assertEqual(self.keymap._token("é", self.layout), "2")
+
+    def test_uppercase_letter_uses_shifted_american_letter(self) -> None:
+        self.assertEqual(self.keymap._token("A", self.layout), "Q")
+
+    def test_altgr_character_is_unreachable(self) -> None:
+        self.assertIsNone(self.keymap._token("€", self.layout))
+
+    def test_translate_keeps_text_readable(self) -> None:
+        with mock.patch("plume.keymap.read_layout", return_value=self.layout):
+            texte, missing, _approximated = self.keymap.translate("Bé a…")
+        self.assertNotIn("é", texte)          # accent remplacé par sa touche US
+        self.assertIn("2", texte)
+        self.assertNotIn("…", texte)          # points de suspension remplacés
+        self.assertIn("...", texte)
+        self.assertEqual(missing, [])
+
+    def test_unknown_character_is_reported(self) -> None:
+        with mock.patch("plume.keymap.read_layout", return_value=self.layout):
+            _texte, missing, _approx = self.keymap.translate("\U0010FFFD")
+        self.assertEqual(len(missing), 1)
+
+    def test_unavailable_without_layout(self) -> None:
+        """Sans xmodmap exploitable, la frappe littérale reprend la main."""
+        from plume import keymap as keymap_module
+
+        with mock.patch(
+            "plume.keymap.run",
+            return_value=mock.Mock(returncode=1, stdout="", stderr="xmodmap: not found"),
+        ):
+            keymap_module.read_layout(refresh=True)
+            ok, detail = keymap_module.available()
+        self.assertFalse(ok)
+        self.assertIn("illisible", detail)
+        keymap_module.read_layout(refresh=True)
+
+
+class OwnWindowTests(unittest.TestCase):
+    """Le titre d'une fenêtre ne fait pas d'elle une fenêtre de Vigie."""
+
+    def test_terminal_is_never_our_window(self) -> None:
+        from plume.typing import is_own_window
+
+        self.assertFalse(is_own_window("gnome-terminal-server", ">> Vigie system monitor"))
+        self.assertFalse(is_own_window("org.gnome.Console", "Plume"))
+        self.assertFalse(is_own_window("Alacritty", "plume"))
+
+    def test_browser_tab_title_is_not_our_window(self) -> None:
+        from plume.typing import is_own_window
+
+        self.assertFalse(is_own_window("firefox", "Vigie - GitHub"))
+        self.assertFalse(is_own_window("org.gnome.TextEditor", "plume.md"))
+
+    def test_our_own_app_is_detected(self) -> None:
+        from plume.typing import is_own_window
+
+        self.assertTrue(is_own_window("fr.plume.Vigie", "Plume"))
+        self.assertTrue(is_own_window("plume", "Préférences"))
+
+
+class DeliveryTests(unittest.TestCase):
+    """Livraison : AT-SPI, puis clavier, puis parole — sans jamais lever."""
+
+    def _config(self, **values):
+        class _Config:
+            def __init__(self, data):
+                self.data = data
+
+            def get(self, key, default=None):
+                return self.data.get(key, default)
+
+        return _Config(values)
+
+    def test_writes_then_speaks(self) -> None:
+        from plume import delivery
+
+        calls = []
+
+        def fake_write(text, config=None):
+            calls.append(("write", text))
+            return True, "AT-SPI"
+
+        def fake_speak(text, config=None, **kwargs):
+            calls.append(("speak", text))
+            return True, "12 caractères lus"
+
+        with mock.patch("plume.delivery.write_text", side_effect=fake_write), mock.patch(
+            "plume.notifications.voice.speak_text", side_effect=fake_speak
+        ):
+            result = delivery.deliver("Bonjour à tous", self._config(**{"dictation.speak_transcript": True}))
+        self.assertTrue(result.ok)
+        self.assertTrue(result.written and result.spoken)
+        self.assertEqual([name for name, _ in calls], ["write", "speak"])
+
+    def test_speech_disabled_by_setting(self) -> None:
+        from plume import delivery
+
+        with mock.patch("plume.delivery.write_text", return_value=(True, "AT-SPI")), mock.patch(
+            "plume.notifications.voice.speak_text"
+        ) as speaker:
+            result = delivery.deliver("Bonjour", self._config(**{"dictation.speak_transcript": False}))
+        speaker.assert_not_called()
+        self.assertFalse(result.spoken)
+        self.assertTrue(result.written)
+
+    def test_speaks_even_when_writing_fails(self) -> None:
+        """Un éditeur qui refuse le texte ne doit pas rendre la dictée muette."""
+        from plume import delivery
+
+        with mock.patch("plume.delivery.write_text", return_value=(False, "champ non modifiable")), mock.patch(
+            "plume.notifications.voice.speak_text", return_value=(True, "lu")
+        ):
+            result = delivery.deliver("Bonjour", self._config(**{"dictation.speak_transcript": True}))
+        self.assertFalse(result.written)
+        self.assertTrue(result.spoken)
+        self.assertIn("champ non modifiable", result.summary())
+
+    def test_empty_text_is_not_sent(self) -> None:
+        from plume import delivery
+
+        with mock.patch("plume.delivery.write_text") as writer:
+            result = delivery.deliver("   ", self._config())
+        writer.assert_not_called()
+        self.assertFalse(result.ok)
+
+    def test_write_disabled(self) -> None:
+        from plume import delivery
+
+        with mock.patch("plume.delivery.write_text") as writer, mock.patch(
+            "plume.notifications.voice.speak_text", return_value=(True, "lu")
+        ):
+            result = delivery.deliver(
+                "Bonjour", self._config(**{"dictation.speak_transcript": True}), write=False
+            )
+        writer.assert_not_called()
+        self.assertIn("écriture désactivée", result.write_detail)
+        self.assertTrue(result.spoken)
+
+
+class InjectionTests(unittest.TestCase):
+    """Injection clavier (ydotool) : conditions vérifiées, texte passé par stdin."""
+
+    def test_unavailable_without_ydotool(self) -> None:
+        from plume import injection
+
+        with mock.patch("plume.injection.shutil.which", return_value=None):
+            ok, detail = injection.available()
+        self.assertFalse(ok)
+        self.assertIn("ydotool absent", detail)
+
+    def test_unavailable_without_uinput_access(self) -> None:
+        from plume import injection
+
+        with mock.patch("plume.injection.shutil.which", return_value="/usr/bin/ydotool"), mock.patch(
+            "plume.injection.os.path.exists", return_value=True
+        ), mock.patch("plume.injection.os.access", return_value=False):
+            ok, detail = injection.available()
+        self.assertFalse(ok)
+        self.assertIn("/dev/uinput", detail)
+
+    def test_type_text_sends_translated_text_on_stdin(self) -> None:
+        """`ydotool type` reçoit le texte traduit par stdin, jamais par le shell."""
+        from plume import injection
+
+        with mock.patch("plume.injection.available", return_value=(True, "prêt")), \
+             mock.patch("plume.keymap.available", return_value=(True, "disposition lue")), \
+             mock.patch(
+                 "plume.keymap.translate", return_value=("Bonjour 0 tous", [], ["€"])
+             ), \
+             mock.patch(
+                 "plume.injection.run", return_value=mock.Mock(returncode=0, stdout="", stderr="")
+             ) as runner:
+            ok, detail = injection.type_text("Bonjour à tous €")
+        self.assertTrue(ok, detail)
+        command = runner.call_args[0][0]
+        self.assertEqual(command[:2], ["ydotool", "type"])
+        self.assertIn("--file", command)
+        self.assertEqual(runner.call_args.kwargs["input"], "Bonjour 0 tous")
+        self.assertIn("approximé", detail)
+
+    def test_type_text_without_layout_sends_raw_text(self) -> None:
+        """Sans disposition lisible, le texte part tel quel (table américaine)."""
+        from plume import injection
+
+        with mock.patch("plume.injection.available", return_value=(True, "prêt")), \
+             mock.patch("plume.keymap.available", return_value=(False, "xmodmap absent")), \
+             mock.patch(
+                 "plume.injection.run", return_value=mock.Mock(returncode=0, stdout="", stderr="")
+             ) as runner:
+            ok, detail = injection.type_text("Bonjour")
+        self.assertTrue(ok, detail)
+        self.assertEqual(runner.call_args[0][0][:2], ["ydotool", "type"])
+        self.assertEqual(runner.call_args.kwargs["input"], "Bonjour")
+
+    def test_type_text_reports_failure(self) -> None:
+        from plume import injection
+
+        with mock.patch("plume.injection.available", return_value=(True, "prêt")), mock.patch(
+            "plume.injection.run",
+            return_value=mock.Mock(returncode=1, stdout="", stderr="failed to open uinput"),
+        ):
+            ok, detail = injection.type_text("test")
+        self.assertFalse(ok)
+        self.assertIn("injection refusée", detail)
+
+    def test_type_text_bounds(self) -> None:
+        from plume import injection
+
+        self.assertFalse(injection.type_text("   ")[0])
+        with mock.patch("plume.injection.available", return_value=(True, "prêt")):
+            ok, detail = injection.type_text("a" * (injection.MAX_CHARS + 1))
+        self.assertFalse(ok)
+        self.assertIn("trop long", detail)
+
+    def test_settings_expose_keyboard_injection(self) -> None:
+        from plume import settings
+        from plume.config import load_config
+
+        self.assertIn("dictation.keyboard_injection", settings.BY_KEY)
+        self.assertTrue(load_config().get("dictation.keyboard_injection"))
+
+
+class DictationDeliveryWiringTests(unittest.TestCase):
+    """`vigie dictate` écrit **et** prononce, une seule fois."""
+
+    def _args(self, **overrides):
+        base = dict(
+            target=False, state=False, seconds=None, engine=None, ask=False,
+            speak=False, type=False, no_type=False, no_notify=False, no_speak=False,
+        )
+        base.update(overrides)
+        return mock.Mock(**base)
+
+    def test_dictate_writes_and_speaks(self) -> None:
+        from plume import cli, delivery
+
+        result = mock.Mock(ok=True, text="Bonjour à tous", engine="vosk", seconds=2.0)
+        delivered = delivery.Delivery(
+            text="Bonjour à tous", written=True, write_detail="AT-SPI", spoken=True, speak_detail="14 caractères lus"
+        )
+        config = {"dictation.type_into_field": True, "dictation.speak_transcript": True,
+                  "dictation.notify": False}
+        with mock.patch("plume.dictation.describe_state", return_value={"ready": True, "engines": ["vosk"], "hint": ""}),              mock.patch("plume.dictation.dictate", return_value=result),              mock.patch("plume.delivery.deliver", return_value=delivered) as deliverer,              mock.patch("plume.config.load_config", return_value=config):
+            code = cli.cmd_dictate(self._args())
+        self.assertEqual(code, 0)
+        self.assertEqual(deliverer.call_count, 1)
+        self.assertEqual(deliverer.call_args[0][0], "Bonjour à tous")
+        self.assertTrue(deliverer.call_args.kwargs["write"])
+        self.assertIsNone(deliverer.call_args.kwargs["speak"])
+
+    def test_no_type_still_reads(self) -> None:
+        from plume import cli, delivery
+
+        result = mock.Mock(ok=True, text="Bonjour", engine="vosk", seconds=1.0)
+        delivered = delivery.Delivery(text="Bonjour", written=False, write_detail="écriture désactivée", spoken=True)
+        config = {"dictation.type_into_field": True, "dictation.speak_transcript": True,
+                  "dictation.notify": False}
+        with mock.patch("plume.dictation.describe_state", return_value={"ready": True, "engines": ["vosk"], "hint": ""}),              mock.patch("plume.dictation.dictate", return_value=result),              mock.patch("plume.delivery.deliver", return_value=delivered) as deliverer,              mock.patch("plume.config.load_config", return_value=config):
+            code = cli.cmd_dictate(self._args(no_type=True))
+        self.assertEqual(code, 0)
+        self.assertFalse(deliverer.call_args.kwargs["write"])

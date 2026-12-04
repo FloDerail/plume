@@ -1,0 +1,346 @@
+"""Ligne de commande de Plume : dicter, écrire, prononcer, régler.
+
+Plume ne surveille rien : il prend la parole, la transcrit localement (Vosk),
+écrit la phrase dans la fenêtre active et la prononce. Ces commandes sont
+pensées pour être appelées par un raccourci clavier, jamais par un script
+distant.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from . import __version__, delivery, dictation, injection, paths
+from .config import load_config
+from .util import run, which
+
+
+def _load():
+    return load_config()
+
+
+# --- dictée ---------------------------------------------------------------
+def cmd_dictate(args: argparse.Namespace) -> int:
+    """Dicte, écrit dans la fenêtre active et lit la phrase."""
+    config = _load()
+    state = dictation.describe_state(config)
+
+    if args.state:
+        from .hud import describe as describe_hud
+
+        print(f"Capture micro : {state['capture'] or 'aucune'}")
+        print(f"Moteurs       : {', '.join(state['engines']) or 'aucun'}")
+        print(f"Arrêt         : au silence ({float(config.get('dictation.silence_seconds', 1.2)):g} s)")
+        print(f"Plafond       : {float(config.get('dictation.max_seconds', 0) or 0):.0f} s (0 = illimité)")
+        print(f"Bulle         : {describe_hud(config)['mode']}")
+        print(f"Prêt          : {'oui' if state['ready'] else 'non'}")
+        if state["hint"]:
+            print()
+            print(state["hint"])
+        return 0
+
+    if args.target:
+        from .typing import environment_ok, find_target
+
+        target, _node = find_target()
+        print(f"Fenêtre active : {target.window or '—'}")
+        print(f"Champ ciblé    : {target.label}")
+        print(f"Détail         : {target.detail}")
+        ready, detail = environment_ok()
+        print(f"Écriture directe : {'oui' if ready else 'non'} — {detail}")
+        return 0 if target.found else 1
+
+    if not state["ready"]:
+        print(state["hint"])
+        return 1
+
+    silence = float(config.get("dictation.silence_seconds", 1.2) or 1.2)
+    limit = float(args.seconds) if args.seconds is not None else float(config.get("dictation.max_seconds", 0) or 0)
+    ceiling = f", plafond {limit:.0f} s" if limit > 0 else ""
+    print(f"Parlez maintenant… (arrêt après {silence:g} s de silence{ceiling})")
+
+    result = dictation.dictate(seconds=args.seconds, config=config, engine_name=args.engine or "")
+    if not result.ok:
+        print(f"Échec ({result.engine}) : {result.detail}")
+        return 1
+
+    print(f"\nTranscription ({result.engine}, {result.seconds:.1f} s) :")
+    print(f"  {result.text}")
+
+    write = bool(config.get("dictation.type_into_field", True)) and not args.no_type
+    speak = False if args.no_speak else None
+    delivered = delivery.deliver(result.text, config, write=write, speak=speak)
+    if write:
+        print(f"Écriture dans le champ actif : {delivered.write_detail}")
+    if delivered.speak_detail:
+        print(f"Lecture vocale : {delivered.speak_detail}")
+
+    if not args.no_notify and bool(config.get("dictation.notify", True)):
+        body = "Texte inséré dans le champ actif." if delivered.written else result.text[:180]
+        run(
+            ["notify-send", "--app-name", "Plume", "--urgency", "low",
+             "--icon", "audio-input-microphone-symbolic", "Plume", body],
+            timeout=5,
+        )
+    return 0
+
+
+# --- écriture au clavier ---------------------------------------------------
+def cmd_inject(args: argparse.Namespace) -> int:
+    """Écrit un texte au clavier dans la fenêtre focalisée (vérification)."""
+    ok, detail = injection.available()
+    if not ok:
+        print(detail)
+        return 1
+    if args.delay > 0:
+        print(f"Frappe dans {args.delay} s — cliquez dans la fenêtre cible…")
+        time.sleep(args.delay)
+    typed, typed_detail = injection.type_text(args.text)
+    print(f"Clavier : {typed_detail}")
+    return 0 if typed else 1
+
+
+# --- texte -----------------------------------------------------------------
+def cmd_text(args: argparse.Namespace) -> int:
+    """Nettoie un texte comme le ferait une dictée (ponctuation, majuscules)."""
+    config = _load()
+    cleaned = dictation.clean_transcript(
+        args.text,
+        bool(config.get("dictation.punctuate", True)),
+        bool(config.get("dictation.spoken_punctuation", True)),
+    )
+    if args.speak:
+        from .notifications.voice import speak_text
+
+        print(f"Lecture : {speak_text(cleaned, config)[1]}")
+    print(cleaned)
+    return 0
+
+
+# --- voix ------------------------------------------------------------------
+def cmd_voice_test(args: argparse.Namespace) -> int:
+    """Prononce une phrase de contrôle avec la voix configurée."""
+    from .notifications.voice import speak_text
+
+    config = _load()
+    phrase = args.text or "Bonjour, je suis Plume. Votre voix est prête."
+    ok, detail = speak_text(phrase, config, max_chars=400)
+    print(f"Voix : {detail}")
+    return 0 if ok else 1
+
+
+def cmd_voice_on(_args: argparse.Namespace) -> int:
+    from .notifications.voice import set_voice
+
+    set_voice(True)
+    print("Annonces vocales activées.")
+    return 0
+
+
+def cmd_voice_off(_args: argparse.Namespace) -> int:
+    from .notifications.voice import set_voice
+
+    set_voice(False)
+    print("Annonces vocales coupées (la dictée reste pilotée par dictation.speak_transcript).")
+    return 0
+
+
+# --- raccourci -------------------------------------------------------------
+def cmd_shortcut(args: argparse.Namespace) -> int:
+    """Affiche, teste ou installe le raccourci de dictée."""
+    from . import shortcuts
+
+    if args.suggestions:
+        print("Combinaisons proposées :")
+        for binding, label, note in shortcuts.SUGGESTIONS:
+            taken = shortcuts.conflicts(binding)
+            state = f"pris : {', '.join(taken[:2])}" if taken else "libre"
+            print(f"  {label:22s} {binding:22s} {state}{' — ' + note if note else ''}")
+        return 0
+
+    if args.check:
+        cleaned, error = shortcuts.validate_binding(args.check)
+        if error:
+            print(f"Combinaison refusée : {error}")
+            return 2
+        taken = shortcuts.conflicts(cleaned)
+        print(f"{cleaned} : " + (f"déjà utilisé par {', '.join(taken[:3])}" if taken else "libre"))
+        return 0 if not taken else 1
+
+    if args.diagnose:
+        for line in shortcuts.diagnose():
+            print(line)
+        return 0
+
+    if args.auto:
+        print("Recherche d'une combinaison réellement capturable (quelques secondes)…")
+        binding, detail = shortcuts.pick_available()
+        print(detail if binding else f"aucune combinaison libre : {detail}")
+        return 0 if binding else 1
+
+    if args.remove:
+        ok, detail = shortcuts.remove()
+        print(detail)
+        return 0 if ok else 1
+
+    if args.set:
+        ok, detail = shortcuts.apply_binding(args.set)
+        print(detail)
+        return 0 if ok else 1
+
+    current = shortcuts.state()
+    print(f"Raccourci installé : {'oui' if current.installed else 'non'}")
+    if current.installed:
+        print(f"  combinaison : {current.binding}")
+        print(f"  commande    : {current.command}")
+    print('\nChanger    : plume shortcut --set "Super + H"')
+    print("Proposer   : plume shortcut --suggestions")
+    print("Diagnostic : plume shortcut --diagnose")
+    return 0
+
+
+# --- réglages --------------------------------------------------------------
+def cmd_settings(args: argparse.Namespace) -> int:
+    """Affiche ou modifie les réglages de la voix et de la dictée."""
+    from . import settings as settings_module
+
+    config = _load()
+    if args.set:
+        values, errors = settings_module.parse_assignments(args.set)
+        if errors:
+            print(" ; ".join(errors))
+            return 1
+        modified, apply_errors, path = settings_module.apply(values, config)
+        if apply_errors:
+            print(" ; ".join(apply_errors))
+            return 1
+        if not modified:
+            print("Aucun changement : les valeurs demandées sont déjà en place.")
+            return 0
+        for key, (before, after) in modified.items():
+            print(f"{key} : {before} → {after}")
+        if path:
+            print(f"Enregistré dans {path}")
+        return 0
+    if args.json:
+        print(json.dumps(settings_module.current(config), ensure_ascii=False, indent=2))
+        return 0
+    for line in settings_module.describe(config):
+        print(line)
+    return 0
+
+
+# --- état ------------------------------------------------------------------
+def cmd_state(args: argparse.Namespace) -> int:
+    """État complet : micro, moteur, voix, raccourci, dossiers."""
+    from . import shortcuts
+    from .notifications.voice import build_speaker
+    from .typing import environment_ok
+
+    config = _load()
+    state = dictation.describe_state(config)
+    ready, typing_detail = environment_ok()
+    speaker = build_speaker(config)
+    inject_ok, inject_detail = injection.available()
+    print(f"Plume {__version__}")
+    print(f"  Micro           : {state['capture'] or 'aucun'}")
+    print(f"  Moteurs         : {', '.join(state['engines']) or 'aucun'}")
+    print(f"  Dictée prête    : {'oui' if state['ready'] else 'non'}")
+    print(f"  Écriture AT-SPI : {'oui' if ready else 'non'} — {typing_detail}")
+    print(f"  Clavier         : {'oui' if inject_ok else 'non'} — {inject_detail}")
+    print(f"  Voix            : {'disponible' if speaker.available else 'indisponible'} (langue {speaker.language})")
+    print(f"  Dossiers        : {paths.data_dir()}")
+    raccourci = shortcuts.state()
+    print(
+        "  Raccourci       : "
+        + (f"{raccourci.binding} → {raccourci.command}" if raccourci.installed else "aucun (plume shortcut --set)")
+    )
+    if state["hint"]:
+        print()
+        print(state["hint"])
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="plume",
+        description="Plume — dictée vocale locale : la parole devient du texte, partout.",
+    )
+    parser.add_argument("--version", action="version", version=f"Plume {__version__}")
+    subparsers = parser.add_subparsers(dest="command")
+
+    dictate = subparsers.add_parser("dictate", help="dicter, écrire puis prononcer")
+    dictate.add_argument("--seconds", type=float, default=None, help="plafond en secondes (0 = illimité)")
+    dictate.add_argument("--engine", default=None, help="moteur de transcription (vosk, whisper.cpp…)")
+    dictate.add_argument("--state", action="store_true", help="afficher l'état de la dictée")
+    dictate.add_argument("--target", action="store_true", help="afficher le champ qui recevrait le texte")
+    dictate.add_argument("--no-type", action="store_true", help="ne pas écrire (la phrase reste lue)")
+    dictate.add_argument("--no-speak", action="store_true", help="ne pas prononcer la transcription")
+    dictate.add_argument("--no-notify", action="store_true", help="sans notification de fin")
+
+    inject = subparsers.add_parser("inject", help="écrire un texte au clavier (test)")
+    inject.add_argument("text", help="texte à taper dans la fenêtre focalisée")
+    inject.add_argument("--delay", type=int, default=5, help="délai avant frappe (secondes)")
+
+    text = subparsers.add_parser("text", help="nettoyer un texte comme une dictée (ponctuation)")
+    text.add_argument("text", help="texte à nettoyer")
+    text.add_argument("--speak", action="store_true", help="le prononcer ensuite")
+
+    voice_test = subparsers.add_parser("voice-test", help="prononcer une phrase de contrôle")
+    voice_test.add_argument("text", nargs="?", help="phrase à prononcer")
+    subparsers.add_parser("voice-on", help="activer les annonces vocales")
+    subparsers.add_parser("voice-off", help="couper les annonces vocales")
+
+    shortcut = subparsers.add_parser("shortcut", help="raccourci clavier de dictée")
+    shortcut.add_argument("--suggestions", action="store_true")
+    shortcut.add_argument("--check", metavar="COMBINAISON")
+    shortcut.add_argument("--set", metavar="COMBINAISON")
+    shortcut.add_argument("--auto", action="store_true")
+    shortcut.add_argument("--remove", action="store_true")
+    shortcut.add_argument("--diagnose", action="store_true")
+
+    settings_parser = subparsers.add_parser("settings", help="réglages de la voix et de la dictée")
+    settings_parser.add_argument("--set", nargs="+", metavar="clé=valeur")
+    settings_parser.add_argument("--json", action="store_true")
+
+    subparsers.add_parser("state", help="état complet de Plume")
+    return parser
+
+
+COMMANDS = {
+    "dictate": cmd_dictate,
+    "inject": cmd_inject,
+    "text": cmd_text,
+    "voice-test": cmd_voice_test,
+    "voice-on": cmd_voice_on,
+    "voice-off": cmd_voice_off,
+    "shortcut": cmd_shortcut,
+    "settings": cmd_settings,
+    "state": cmd_state,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 0
+    handler = COMMANDS.get(args.command)
+    if handler is None:
+        parser.print_help()
+        return 2
+    paths.ensure_dirs()
+    try:
+        return handler(args)
+    except KeyboardInterrupt:
+        print("\nInterrompu.")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

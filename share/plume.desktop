@@ -1,0 +1,31 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Plume
+Name[fr]=Plume
+GenericName=Dictée vocale
+Comment=Dictée vocale locale : la parole devient du texte, dans n'importe quelle fenêtre
+Comment[fr]=Dictée vocale locale : la parole devient du texte, dans n'importe quelle fenêtre
+Exec=gnome-terminal --title=Plume -- bash -lc "@PROJECT_DIR@/bin/plume state; echo; read -n1 -r -p 'Appuyez sur une touche pour fermer…'"
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictée;voix;parole;transcription;accessibilité;plume;
+StartupNotify=true
+X-GNOME-UsesNotifications=true
+Actions=dictate;settings;test;
+
+[Desktop Action dictate]
+Name=Dicter maintenant
+Name[fr]=Dicter maintenant
+Exec=@PROJECT_DIR@/bin/plume dictate
+
+[Desktop Action settings]
+Name=Réglages de la voix
+Name[fr]=Réglages de la voix
+Exec=gnome-terminal --title=Plume -- bash -lc "@PROJECT_DIR@/bin/plume settings; echo; read -n1 -r -p 'Appuyez sur une touche pour fermer…'"
+
+[Desktop Action test]
+Name=Tester la voix
+Name[fr]=Tester la voix
+Exec=@PROJECT_DIR@/bin/plume voice-test
