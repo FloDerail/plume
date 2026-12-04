@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Lanceur en ligne de commande de Plume.
+# Lanceur en ligne de commande de Plume (fonctionne aussi via un lien symbolique).
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "$SELF")"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 export PYTHONPATH="${PROJECT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
