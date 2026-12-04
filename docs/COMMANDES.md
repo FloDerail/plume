@@ -85,7 +85,14 @@ Ils s'écrivent dans `~/.config/plume/config.toml` et se modifient aussi depuis
 | Clé | Défaut | Rôle |
 |---|---|---|
 | `dictation.engine` | `vosk` | `vosk`, `whisper.cpp`, `openai-whisper` (hors ligne) ou `mistral` (en ligne) |
-| `dictation.cleanup` | `none` | `none`, `mistral` ou `claude` : relecture du texte (jamais de l'audio) |
+| `dictation.cleanup` | `none` | `none`, `cli` (assistant déjà connecté, sans clé), `mistral` ou `claude` (API) |
+
+`cli` utilise un assistant déjà connecté sur la machine : `claude` (Claude Code),
+`vibe` (Mistral Vibe) ou `gemini` (Gemini CLI). Le texte passe par leur entrée
+standard, le premier installé est choisi, et `PLUME_CLEANUP_CLI=gemini` force un
+choix. Une réponse sans rapport avec le texte, ou un message de quota, est refusée.
+Les CLI ne transcrivent pas l'audio : pour la dictée elle-même, il faut le moteur
+local ou l'API Mistral.
 
 Seul `mistral` en moteur envoie l'audio ailleurs. La clé d'accès n'est pas un
 réglage : elle vient de `MISTRAL_API_KEY` / `ANTHROPIC_API_KEY`, du trousseau

@@ -1198,3 +1198,120 @@ class CloudTests(unittest.TestCase):
         from plume import cli
 
         self.assertIn("key", cli.COMMANDS)
+
+
+class CliCleanupTests(unittest.TestCase):
+    """Relecture par un assistant déjà connecté : aucune clé, aucun coût à l'usage."""
+
+    def setUp(self) -> None:
+        from plume import paths
+
+        self.folder = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(paths, "tmp_dir", return_value=Path(self.folder.name))
+        self.patch.start()
+        self.env = mock.patch.dict("os.environ", {}, clear=True)
+        self.env.start()
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        self.patch.stop()
+        self.folder.cleanup()
+
+    def _installed(self, names: tuple[str, ...]):
+        return mock.patch(
+            "plume.cloud.shutil.which", side_effect=lambda binary: f"/usr/bin/{binary}" if binary in names else None
+        )
+
+    def test_known_clis(self) -> None:
+        from plume import cloud
+
+        names = [name for name, _label, _binary, _args, _stdin in cloud.CLIS]
+        self.assertEqual(names, ["claude", "vibe", "gemini"])
+
+    def test_first_cli_and_availability(self) -> None:
+        from plume import cloud
+
+        with self._installed(("gemini",)):
+            self.assertEqual(cloud.first_cli(), "gemini")
+            ok, detail = cloud.cli_available()
+            self.assertTrue(ok)
+            self.assertIn("Gemini", detail)
+        with mock.patch("plume.cloud.shutil.which", return_value=None):
+            self.assertEqual(cloud.first_cli(), "")
+            self.assertFalse(cloud.cli_available()[0])
+
+    def test_command_lines(self) -> None:
+        from plume import cloud
+
+        key = Path("/tmp/prompt.txt")
+        claude_command, stdin = cloud._cli_command("claude", key)
+        self.assertEqual(claude_command[:2], ["claude", "-p"])
+        self.assertTrue(stdin)
+        vibe_command, stdin = cloud._cli_command("vibe", key)
+        self.assertIn("--prompt-file", vibe_command)
+        self.assertIn(str(key), vibe_command)
+        self.assertFalse(stdin)
+
+    def test_cleanup_through_a_cli(self) -> None:
+        from plume import cloud
+
+        result = mock.Mock(returncode=0, stdout="Bonjour, je teste la clé.\n", stderr="")
+        with self._installed(("claude",)), mock.patch("plume.util.run", return_value=result) as runner:
+            done, text = cloud.cleanup_cli("bonjour euh je teste la clé", "claude")
+        self.assertTrue(done)
+        self.assertEqual(text, "Bonjour, je teste la clé.")
+        prompt_file = Path(runner.call_args.kwargs["stdin"].name)
+        self.assertFalse(prompt_file.exists(), "le fichier de prompt doit être supprimé")
+        self.assertEqual(runner.call_args.args[0][0], "claude")
+
+    def test_quota_message_is_not_treated_as_text(self) -> None:
+        from plume import cloud
+
+        result = mock.Mock(
+            returncode=0, stdout="You've hit your weekly limit · resets Dec 6, 1pm\n", stderr=""
+        )
+        with self._installed(("claude",)), mock.patch("plume.util.run", return_value=result):
+            done, detail = cloud.cleanup_cli("bonjour euh je teste la clé", "claude")
+        self.assertFalse(done)
+        self.assertIn("weekly limit", detail)
+
+    def test_unrelated_answer_is_refused(self) -> None:
+        from plume import cloud
+
+        result = mock.Mock(returncode=0, stdout="Voici une recette de crêpes bretonnes.", stderr="")
+        with self._installed(("claude",)), mock.patch("plume.util.run", return_value=result):
+            done, detail = cloud.cleanup_cli("bonjour euh je teste la clé", "claude")
+        self.assertFalse(done)
+        self.assertIn("sans rapport", detail)
+
+    def test_resemblance_metric(self) -> None:
+        from plume import cloud
+
+        self.assertTrue(cloud.resembles("bonjour euh je teste", "Bonjour, je teste."))
+        self.assertTrue(cloud.resembles("le chat dort sur le canapé", "Le chat dort sur le canapé."))
+        self.assertFalse(cloud.resembles("bonjour je teste", "Recette de crêpes bretonnes"))
+        self.assertFalse(cloud.resembles("", "quelque chose"))
+
+    def test_cli_choice_is_dispatched(self) -> None:
+        from plume import cloud
+
+        with self._installed(("claude",)), mock.patch(
+            "plume.cloud.cleanup_cli", return_value=(True, "Bonjour.")
+        ) as cleaner:
+            done, text = cloud.cleanup("bonjour", {"dictation.cleanup": "cli"})
+        self.assertTrue(done)
+        self.assertEqual(text, "Bonjour.")
+        self.assertEqual(cleaner.call_args[0][0], "bonjour")
+
+        with self._installed(("gemini",)), mock.patch(
+            "plume.cloud.cleanup_cli", return_value=(True, "Bonjour.")
+        ) as cleaner:
+            cloud.cleanup("bonjour", None, "cli:gemini")
+        self.assertEqual(cleaner.call_args[0][1], "gemini")
+
+    def test_cli_is_a_setting_choice(self) -> None:
+        from plume import settings
+
+        cleanup = next(s for s in settings.SETTINGS if s.key == "dictation.cleanup")
+        self.assertIn("cli", cleanup.choices)
+        self.assertEqual(cleanup.default, "none")

@@ -330,9 +330,16 @@ def cmd_key(args: argparse.Namespace) -> int:
     for provider in cloud.PROVIDERS:
         ok, detail = info[provider]
         print(f"  {provider:8} : {'prêt' if ok else 'non'} — {detail}")
+    print()
+    print("Assistants déjà connectés (aucune clé, abonnement existant) :")
+    for name, label, installed in info["clis"]:
+        print(f"  {name:8} : {'installé' if installed else 'absent'} — {label}")
+    ok, detail = info["cli"]
+    print(f"  relecture CLI : {'possible' if ok else 'impossible'} — {detail}")
     print(f"  moteur  : {info['engine']}")
     print(f"  relecture : {info['cleanup']}")
     print()
+    print("Sans clé    : plume settings --set dictation.cleanup=cli")
     print("Enregistrer : plume key --set mistral   (ou --set claude)")
     print("Vérifier    : plume key --test mistral")
     print("Oublier     : plume key --forget mistral")
@@ -420,6 +427,8 @@ def cmd_state(args: argparse.Namespace) -> int:
     for provider in cloud.PROVIDERS:
         ok, detail = online[provider]
         print(f"  {provider:15} : {'prêt' if ok else 'non'} — {detail}")
+    cli_ok, cli_detail = online["cli"]
+    print(f"  Assistance CLI  : {'prête' if cli_ok else 'non'} — {cli_detail}")
     print(f"  Dossiers        : {paths.data_dir()}")
     raccourci = shortcuts.state()
     print(

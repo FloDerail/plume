@@ -83,7 +83,21 @@ only when you ask:
 | Service | What leaves the machine | What it brings |
 |---|---|---|
 | **Mistral Voxtral** engine | the dictation **audio**, sent to `api.mistral.ai` | much better accuracy than the small local model (~$0.003/minute) |
-| **Cleanup** of the text (Mistral or Claude) | the **text only**, never the audio | punctuation, capitals, “euh” and repetitions removed |
+| **Cleanup** of the text (Mistral or Claude API) | the **text only**, never the audio | punctuation, capitals, “euh” and repetitions removed |
+| **Cleanup by an already-connected assistant** (`cli`) | the **text only**, to your existing subscription | same result, **no key, no pay-per-use API** |
+
+The `cli` cleanup uses the tool you already have: **Claude Code** (`claude`),
+**Mistral Vibe** (`vibe`) or **Gemini CLI** (`gemini`). Plume feeds the text to its
+standard input, reads the answer back, checks that it still resembles the
+dictation, and refuses any error or quota message.
+
+```bash
+plume settings --set dictation.cleanup=cli
+PLUME_CLEANUP_CLI=vibe plume dictate
+```
+
+CLIs cannot transcribe audio: for the dictation itself, it is the local engine
+(Vosk, whisper.cpp) or the Mistral API.
 
 ```bash
 plume key --set mistral

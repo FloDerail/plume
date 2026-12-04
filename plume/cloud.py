@@ -53,6 +53,41 @@ CLEANUP_TIMEOUT_S = 25.0
 #: Taille maximale envoyée (une dictée de plusieurs minutes reste bien en dessous).
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
 
+#: Assistants déjà connectés sur la machine : aucune clé, aucun paiement à l'usage.
+#: (nom, libellé, binaire, arguments, prompt par l'entrée standard)
+CLIS: tuple[tuple[str, str, str, tuple[str, ...], bool], ...] = (
+    ("claude", "Claude Code", "claude", ("-p", "--output-format", "text"), True),
+    (
+        "vibe",
+        "Mistral Vibe",
+        "vibe",
+        ("--output", "text", "--max-turns", "2", "--max-price", "0.15"),
+        False,
+    ),
+    ("gemini", "Gemini CLI", "gemini", ("-p",), True),
+)
+#: Délai d'un appel CLI : un abonnement peut être lent au démarrage.
+CLI_TIMEOUT_S = 90.0
+#: Une réponse qui est en fait un message d'erreur du CLI.
+CLI_ERRORS = (
+    "quota",
+    "rate limit",
+    "weekly limit",
+    "usage limit",
+    "hit your",
+    "resets ",
+    "too many requests",
+    "try again",
+    "not logged in",
+    "please log in",
+    "login required",
+    "authentification",
+    "session expired",
+    "invalid api key",
+    "credit balance",
+)
+_ANSI_RE = __import__("re").compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
 #: Consignes de relecture : corriger sans jamais inventer.
 CLEANUP_PROMPT = """Tu corriges la transcription d'une dictée vocale en français.
 
@@ -210,6 +245,125 @@ def available(provider: str) -> tuple[bool, str]:
     return True, f"clé {provider} présente ({key_source(provider)})"
 
 
+# --- assistants déjà connectés (CLI) ---------------------------------------
+def cli_providers() -> list[tuple[str, str, bool]]:
+    """(nom, libellé, installé ?) pour chaque CLI connu."""
+    return [(name, label, shutil.which(binary) is not None) for name, label, binary, _args, _stdin in CLIS]
+
+
+def first_cli() -> str:
+    """Premier CLI disponible, ou chaîne vide."""
+    for name, _label, binary, _args, _stdin in CLIS:
+        if shutil.which(binary):
+            return name
+    return ""
+
+
+def cli_available() -> tuple[bool, str]:
+    """Y a-t-il un assistant déjà connecté, utilisable sans clé ?"""
+    name = os.environ.get("PLUME_CLEANUP_CLI", "").strip() or first_cli()
+    if not name:
+        return False, "aucun CLI trouvé (claude, vibe, gemini)"
+    for candidate, label, binary, _args, _stdin in CLIS:
+        if candidate == name:
+            if not shutil.which(binary):
+                return False, f"{label} introuvable ({binary})"
+            return True, f"{label} déjà connecté (abonnement, aucune clé)"
+    return False, f"CLI inconnu : {name}"
+
+
+def _cli_command(provider: str, prompt_path: Path) -> tuple[list[str], bool]:
+    """Commande du CLI et indication « prompt par l'entrée standard »."""
+    for name, _label, binary, args, stdin_prompt in CLIS:
+        if name != provider:
+            continue
+        if provider == "vibe":
+            return [binary, *args, "--prompt-file", str(prompt_path), "--time-limit", str(int(CLI_TIMEOUT_S))], stdin_prompt
+        return [binary, *args], stdin_prompt
+    return [], False
+
+
+def _words(value: str) -> set[str]:
+    """Mots normalisés (minuscules, sans ponctuation) pour comparer deux textes."""
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKC", value).lower()
+    cleaned = "".join(char if char.isalnum() or char.isspace() else " " for char in folded)
+    return {word for word in cleaned.split() if word}
+
+
+def resembles(original: str, proposal: str, minimum: float = 0.45) -> bool:
+    """La relecture ressemble-t-elle au texte dicté ?
+
+    Un modèle qui répond à côté — ou un CLI qui renvoie un message de quota à la
+    place du texte — produit une phrase sans rapport. On exige donc que la
+    majorité des mots soient communs, ce qui laisse passer la ponctuation, les
+    accents et les « euh » retirés.
+    """
+    source = _words(original)
+    if not source:
+        return False
+    produced = _words(proposal)
+    if not produced:
+        return False
+    common = len(source & produced)
+    return common / max(1, len(source)) >= minimum
+
+
+def cleanup_cli(text: str, provider: str = "") -> tuple[bool, str]:
+    """Relit le texte avec un assistant déjà connecté (aucune clé, aucun coût à l'usage)."""
+    chosen = provider or os.environ.get("PLUME_CLEANUP_CLI", "").strip() or first_cli()
+    ok, detail = cli_available() if not chosen else (True, "")
+    if not chosen:
+        return False, detail
+    if not ok:
+        return False, detail
+
+    from .util import run
+
+    paths.ensure_dirs()
+    prompt = f"{CLEANUP_PROMPT}\nTexte à corriger :\n{text}\n"
+    prompt_path = paths.tmp_dir() / f"plume-cleanup-{uuid.uuid4().hex[:8]}.txt"
+    try:
+        prompt_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt_path.write_text(prompt, encoding="utf-8")
+        prompt_path.chmod(0o600)
+    except OSError as error:
+        return False, f"fichier de prompt impossible : {error}"
+
+    command, stdin_prompt = _cli_command(chosen, prompt_path)
+    if not command:
+        prompt_path.unlink(missing_ok=True)
+        return False, f"CLI inconnu : {chosen}"
+    handle = None
+    try:
+        if stdin_prompt:
+            handle = prompt_path.open("r", encoding="utf-8")
+        result = run(command, timeout=CLI_TIMEOUT_S, stdin=handle)
+    except Exception as error:  # noqa: BLE001 - une relecture ne doit jamais casser la dictée
+        return False, f"{chosen} : {error}"
+    finally:
+        if handle is not None:
+            handle.close()
+        prompt_path.unlink(missing_ok=True)
+
+    output = _ANSI_RE.sub("", result.stdout or "").strip()
+    if result.returncode == 124:
+        return False, f"{chosen} : délai dépassé"
+    if not output:
+        reason = (result.stderr or "").strip().splitlines()
+        return False, f"{chosen} : aucune réponse{f' ({reason[-1][:120]})' if reason else ''}"
+    head = output[:400].lower()
+    for pattern in CLI_ERRORS:
+        if pattern in head:
+            return False, f"{chosen} : {output.splitlines()[0][:140]}"
+    if len(output) > max(80, int(len(text) * 2)):
+        return False, f"{chosen} : réponse suspecte (trop longue), texte d'origine conservé"
+    if not resembles(text, output):
+        return False, f"{chosen} : réponse sans rapport avec le texte, texte d'origine conservé"
+    return True, output
+
+
 # --- transport -------------------------------------------------------------
 def _post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[bool, dict | str]:
     """POST minimal, sans dépendance : renvoie le JSON ou un motif lisible."""
@@ -361,6 +515,10 @@ def cleanup(text: str, config=None, provider: str = "") -> tuple[bool, str]:
     if not cleaned:
         return False, "texte vide"
     chosen = provider or str((config or {}).get("dictation.cleanup", "none") if config is not None else "none")
+    if chosen == "cli":
+        return cleanup_cli(cleaned)
+    if chosen.startswith("cli:"):
+        return cleanup_cli(cleaned, chosen.split(":", 1)[1])
     if chosen not in PROVIDERS:
         return False, "aucune relecture configurée"
     ok, detail = available(chosen)
@@ -373,9 +531,11 @@ def cleanup(text: str, config=None, provider: str = "") -> tuple[bool, str]:
     proposal = _extract_text(chosen, answer if isinstance(answer, dict) else {})
     if not proposal:
         return False, f"{chosen} : réponse vide"
-    # Garde-fou : une relecture ne doit ni inventer ni doubler le texte.
+    # Garde-fou : une relecture ne doit ni inventer, ni doubler, ni répondre à côté.
     if len(proposal) > max(80, int(len(cleaned) * 2)):
         return False, f"{chosen} : réponse suspecte (trop longue), texte d'origine conservé"
+    if not resembles(cleaned, proposal):
+        return False, f"{chosen} : réponse sans rapport avec le texte, texte d'origine conservé"
     return True, proposal
 
 
@@ -386,6 +546,8 @@ def describe(config=None) -> dict[str, object]:
     return {
         "engine": engine,
         "cleanup": mode,
+        "cli": cli_available(),
+        "clis": cli_providers(),
         "mistral": available("mistral"),
         "claude": available("claude"),
         "mistral_source": key_source("mistral"),

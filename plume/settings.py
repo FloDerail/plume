@@ -251,10 +251,11 @@ SETTINGS: tuple[Setting, ...] = (
         kind=CHOICE,
         default="none",
         group="voice",
-        choices=("none", "mistral", "claude"),
+        choices=("none", "cli", "mistral", "claude"),
         help=(
-            "Après la dictée, envoie le texte seul — jamais l'audio — pour corriger la "
-            "ponctuation et retirer les « euh ». Nécessite une clé d'accès."
+            "« cli » utilise l'assistant déjà connecté sur la machine (Claude Code, Vibe, "
+            "Gemini) : aucune clé, aucune API payante à l'usage. « mistral » et « claude » "
+            "passent par l'API, avec une clé. Le texte seul transite, jamais l'audio."
         ),
     ),
     Setting(

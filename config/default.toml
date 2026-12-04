@@ -38,7 +38,7 @@ keyboard_injection = true
 # Moteur de reconnaissance : vosk, whisper.cpp, openai-whisper, ou mistral.
 # « mistral » est le seul qui envoie l'audio en ligne (clé d'accès requise).
 engine = "vosk"
-# Relecture du texte dicté par un LLM : none, mistral ou claude.
+# Relecture du texte dicté : none, cli (assistant déjà connecté), mistral ou claude.
 # Le texte seul transite, jamais l'audio. Clé d'accès requise.
 cleanup = "none"
 # Écriture par le portail XDG RemoteDesktop (utile en Flatpak, et sur Wayland

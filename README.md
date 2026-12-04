@@ -88,7 +88,21 @@ défaut**, et chacun ne s'active que sur votre demande explicite :
 | Service | Ce qui sort de la machine | Ce que ça apporte |
 |---|---|---|
 | Moteur **Mistral Voxtral** | l'**audio** de la dictée, envoyé à `api.mistral.ai` | une transcription nettement plus précise que le petit modèle local (~0,003 $/minute) |
-| **Relecture** du texte (Mistral ou Claude) | le **texte seul**, jamais l'audio | ponctuation, majuscules, « euh » et répétitions retirés |
+| **Relecture** du texte (Mistral ou Claude, API) | le **texte seul**, jamais l'audio | ponctuation, majuscules, « euh » et répétitions retirés |
+| **Relecture par un assistant déjà connecté** (`cli`) | le **texte seul**, à votre abonnement | la même chose, **sans clé et sans API payante à l'usage** |
+
+La relecture `cli` se contente de l'outil que vous utilisez déjà : **Claude Code**
+(`claude`), **Mistral Vibe** (`vibe`) ou **Gemini CLI** (`gemini`). Plume envoie le
+texte à son entrée standard, récupère la réponse, vérifie qu'elle ressemble bien
+au texte dicté et refuse tout message d'erreur ou de quota.
+
+```bash
+plume settings --set dictation.cleanup=cli      # premier assistant installé
+PLUME_CLEANUP_CLI=vibe plume dictate           # ou choisir explicitement
+```
+
+Les CLI ne savent pas transcrire l'audio : pour la dictée elle-même, c'est le
+moteur local (Vosk, whisper.cpp) ou l'API Mistral.
 
 ```bash
 plume key --set mistral      # enregistre la clé (saisie invisible)
