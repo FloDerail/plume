@@ -89,8 +89,10 @@ Ils s'écrivent dans `~/.config/plume/config.toml` et se modifient aussi depuis
 
 `cli` utilise un assistant déjà connecté sur la machine : `claude` (Claude Code),
 `vibe` (Mistral Vibe) ou `gemini` (Gemini CLI). Le texte passe par leur entrée
-standard, le premier installé est choisi, et `PLUME_CLEANUP_CLI=gemini` force un
-choix. Une réponse sans rapport avec le texte, ou un message de quota, est refusée.
+standard, les CLI installés sont essayés l'un après l'autre (un quota épuisé passe
+au suivant), et `PLUME_CLEANUP_CLI=gemini` force un choix unique.
+Le dictionnaire personnel s'applique **avant** la relecture : « drif » devient
+« Drift », puis le modèle ne fait que la ponctuation. Une réponse sans rapport avec le texte, ou un message de quota, est refusée.
 Les CLI ne transcrivent pas l'audio : pour la dictée elle-même, il faut le moteur
 local ou l'API Mistral.
 

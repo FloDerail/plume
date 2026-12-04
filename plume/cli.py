@@ -135,6 +135,16 @@ def cmd_text(args: argparse.Namespace) -> int:
         bool(config.get("dictation.punctuate", True)),
         bool(config.get("dictation.spoken_punctuation", True)),
     )
+    if args.cleanup:
+        from . import cloud
+
+        mode = args.cleanup if args.cleanup != "config" else str(config.get("dictation.cleanup", "none"))
+        ok, result = cloud.cleanup(cleaned, config, mode)
+        if ok:
+            print(f"Relecture ({mode}) :")
+            cleaned = result
+        else:
+            print(f"Relecture ignorée : {result}")
     if args.speak:
         from .notifications.voice import speak_text
 
@@ -466,6 +476,13 @@ def build_parser() -> argparse.ArgumentParser:
     text = subparsers.add_parser("text", help="nettoyer un texte comme une dictée (ponctuation)")
     text.add_argument("text", help="texte à nettoyer")
     text.add_argument("--speak", action="store_true", help="le prononcer ensuite")
+    text.add_argument(
+        "--cleanup",
+        nargs="?",
+        const="config",
+        metavar="MODE",
+        help="faire relire par un LLM (config, cli, cli:vibe, mistral, claude) — sans micro",
+    )
 
     voice_test = subparsers.add_parser("voice-test", help="prononcer une phrase de contrôle")
     voice_test.add_argument("text", nargs="?", help="phrase à prononcer")

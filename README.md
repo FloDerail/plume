@@ -94,11 +94,14 @@ défaut**, et chacun ne s'active que sur votre demande explicite :
 La relecture `cli` se contente de l'outil que vous utilisez déjà : **Claude Code**
 (`claude`), **Mistral Vibe** (`vibe`) ou **Gemini CLI** (`gemini`). Plume envoie le
 texte à son entrée standard, récupère la réponse, vérifie qu'elle ressemble bien
-au texte dicté et refuse tout message d'erreur ou de quota.
+au texte dicté et refuse tout message d'erreur ou de quota. Si le premier
+assistant est à court de quota, **le suivant prend le relais** sans rien changer
+de votre côté.
 
 ```bash
 plume settings --set dictation.cleanup=cli      # premier assistant installé
 PLUME_CLEANUP_CLI=vibe plume dictate           # ou choisir explicitement
+plume text "bonjour euh je teste" --cleanup    # essayer sans micro
 ```
 
 Les CLI ne savent pas transcrire l'audio : pour la dictée elle-même, c'est le

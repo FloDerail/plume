@@ -311,13 +311,30 @@ def resembles(original: str, proposal: str, minimum: float = 0.45) -> bool:
 
 
 def cleanup_cli(text: str, provider: str = "") -> tuple[bool, str]:
-    """Relit le texte avec un assistant déjà connecté (aucune clé, aucun coût à l'usage)."""
-    chosen = provider or os.environ.get("PLUME_CLEANUP_CLI", "").strip() or first_cli()
-    ok, detail = cli_available() if not chosen else (True, "")
-    if not chosen:
-        return False, detail
-    if not ok:
-        return False, detail
+    """Relit le texte avec un assistant déjà connecté (aucune clé, aucun coût).
+
+    Sans nom explicite, les CLI installés sont essayés l'un après l'autre : si
+    Claude Code a épuisé son quota, Vibe prend le relais sans que l'utilisateur
+    ait à changer quoi que ce soit.
+    """
+    forced = provider or os.environ.get("PLUME_CLEANUP_CLI", "").strip()
+    if forced:
+        return _cleanup_one(text, forced)
+
+    installed = [name for name, _label, binary, _args, _stdin in CLIS if shutil.which(binary)]
+    if not installed:
+        return False, "aucun CLI trouvé (claude, vibe, gemini)"
+    failures: list[str] = []
+    for name in installed:
+        done, detail = _cleanup_one(text, name)
+        if done:
+            return True, detail
+        failures.append(detail)
+    return False, " ; ".join(failures)
+
+
+def _cleanup_one(text: str, chosen: str) -> tuple[bool, str]:
+    """Un seul assistant : prépare le prompt, l'exécute, vérifie la réponse."""
 
     from .util import run
 

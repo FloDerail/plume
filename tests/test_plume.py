@@ -1315,3 +1315,56 @@ class CliCleanupTests(unittest.TestCase):
         cleanup = next(s for s in settings.SETTINGS if s.key == "dictation.cleanup")
         self.assertIn("cli", cleanup.choices)
         self.assertEqual(cleanup.default, "none")
+
+
+class CliFallbackTests(unittest.TestCase):
+    """Un CLI qui échoue (quota) ne doit pas bloquer la relecture."""
+
+    def setUp(self) -> None:
+        from plume import paths
+
+        self.folder = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(paths, "tmp_dir", return_value=Path(self.folder.name))
+        self.patch.start()
+        self.env = mock.patch.dict("os.environ", {}, clear=True)
+        self.env.start()
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        self.patch.stop()
+        self.folder.cleanup()
+
+    def test_second_cli_takes_over_when_the_first_is_out_of_quota(self) -> None:
+        from plume import cloud
+
+        quota = mock.Mock(returncode=0, stdout="You've hit your weekly limit\n", stderr="")
+        good = mock.Mock(returncode=0, stdout="Bonjour, je teste la clé.\n", stderr="")
+        both = mock.patch("plume.cloud.shutil.which", return_value="/usr/bin/cli")
+        with both, mock.patch("plume.util.run", side_effect=[quota, good]) as runner:
+            done, text = cloud.cleanup_cli("bonjour euh je teste la clé")
+        self.assertTrue(done)
+        self.assertEqual(text, "Bonjour, je teste la clé.")
+        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(runner.call_args.args[0][0], "vibe")
+
+    def test_all_clis_failing_reports_each_reason(self) -> None:
+        from plume import cloud
+
+        quota = mock.Mock(returncode=0, stdout="You've hit your weekly limit\n", stderr="")
+        with mock.patch("plume.cloud.shutil.which", return_value="/usr/bin/cli"), mock.patch(
+            "plume.util.run", return_value=quota
+        ):
+            done, detail = cloud.cleanup_cli("bonjour euh je teste")
+        self.assertFalse(done)
+        self.assertEqual(detail.count("weekly limit"), 3)
+
+    def test_forced_cli_is_tried_alone(self) -> None:
+        from plume import cloud
+
+        quota = mock.Mock(returncode=0, stdout="You've hit your weekly limit\n", stderr="")
+        with mock.patch("plume.cloud.shutil.which", return_value="/usr/bin/cli"), mock.patch(
+            "plume.util.run", return_value=quota
+        ) as runner:
+            done, _detail = cloud.cleanup_cli("bonjour euh", "claude")
+        self.assertFalse(done)
+        self.assertEqual(runner.call_count, 1)
